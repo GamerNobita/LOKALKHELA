@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <rect width="512" height="512" rx="112" fill="#0B1324" />
+  <circle cx="256" cy="256" r="184" fill="#111C33" stroke="#1E3A5F" stroke-width="6" />
+  <!-- Cricket Pitch & Green Arc -->
+  <path d="M116 336 A164 164 0 0 0 396 336 Z" fill="#15803D" />
+  <!-- Three Stumps -->
+  <rect x="212" y="156" width="14" height="176" rx="7" fill="#F8FAFC" />
+  <rect x="249" y="156" width="14" height="176" rx="7" fill="#F8FAFC" />
+  <rect x="286" y="156" width="14" height="176" rx="7" fill="#F8FAFC" />
+  <!-- Bails -->
+  <rect x="208" y="144" width="44" height="10" rx="5" fill="#22C55E" />
+  <rect x="260" y="144" width="44" height="10" rx="5" fill="#22C55E" />
+  <!-- Cricket Ball + Broadcast Ring -->
+  <circle cx="348" cy="184" r="34" fill="#DC2626" stroke="#FFFFFF" stroke-width="6" />
+  <path d="M328 164 Q348 184 368 204" fill="none" stroke="#FFFFFF" stroke-width="4" stroke-linecap="round" stroke-dasharray="5 5" />
+</svg>
