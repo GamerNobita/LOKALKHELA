@@ -34,6 +34,7 @@ export interface StreamDestinationDbRow {
   stream_session_id: string;
   platform: 'youtube' | 'facebook';
   destination_label: string;
+  facebook_page_name: string | null;
   public_watch_url: string | null;
   target_bitrate_kbps: number;
   is_enabled: boolean;
@@ -66,7 +67,7 @@ export async function fetchMatchStreamBundle(
   const { data: destRows, error: dErr } = await supabase
     .from('stream_destinations')
     .select(
-      'id, stream_session_id, platform, destination_label, public_watch_url, target_bitrate_kbps, is_enabled'
+      'id, stream_session_id, platform, destination_label, facebook_page_name, public_watch_url, target_bitrate_kbps, is_enabled'
     )
     .eq('stream_session_id', session.id);
 
@@ -102,6 +103,7 @@ export async function saveMatchStreamSession(
   }
 
   const facebookLiveUrl = sanitizePublicWatchUrl(parsed.facebookLiveUrl);
+  const facebookPageName = parsed.facebookPageName?.trim() || null;
   const nowIso = new Date().toISOString();
 
   const { data: savedSession, error: upsertErr } = await supabase
@@ -135,6 +137,7 @@ export async function saveMatchStreamSession(
       stream_session_id: session.id,
       platform: 'youtube' as const,
       destination_label: `YouTube Live (${parsed.selectedQualityProfile})`,
+      facebook_page_name: null,
       public_watch_url: youtubeWatchUrl,
       target_bitrate_kbps: spec.recommendedVideoBitrateKbps,
       is_enabled: parsed.enableYouTubeDestination && Boolean(youtubeVideoId),
@@ -142,7 +145,10 @@ export async function saveMatchStreamSession(
     {
       stream_session_id: session.id,
       platform: 'facebook' as const,
-      destination_label: `Facebook Page (${parsed.selectedQualityProfile})`,
+      destination_label: facebookPageName
+        ? `${facebookPageName} (${parsed.selectedQualityProfile})`
+        : `Owner Facebook Page (${parsed.selectedQualityProfile})`,
+      facebook_page_name: facebookPageName,
       public_watch_url: facebookLiveUrl,
       target_bitrate_kbps: spec.recommendedVideoBitrateKbps,
       is_enabled: parsed.enableFacebookDestination && Boolean(facebookLiveUrl),
@@ -153,7 +159,7 @@ export async function saveMatchStreamSession(
     .from('stream_destinations')
     .upsert(destinationRows, { onConflict: 'stream_session_id,platform' })
     .select(
-      'id, stream_session_id, platform, destination_label, public_watch_url, target_bitrate_kbps, is_enabled'
+      'id, stream_session_id, platform, destination_label, facebook_page_name, public_watch_url, target_bitrate_kbps, is_enabled'
     );
 
   if (destErr) throw new Error(destErr.message);

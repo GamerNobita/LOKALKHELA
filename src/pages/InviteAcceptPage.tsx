@@ -94,12 +94,15 @@ export const InviteAcceptPage: React.FC = () => {
           </p>
           <p className="text-xs text-[#94A3B8]">
             {acceptedResult.requires_approval
-              ? 'An Admin must approve your match membership before scoring controls unlock.'
+              ? 'The Match Owner must approve your match membership before scoring controls unlock.'
               : 'Your match assignment is active. You can open the Scoring Console now.'}
           </p>
         </div>
         <div className="flex justify-center gap-3 pt-2">
-          <Button variant="primary" onClick={() => navigate('/scorer')}>
+          <Button
+            variant="primary"
+            onClick={() => navigate(`/scorer?matchId=${acceptedResult.match_id}`)}
+          >
             Open Scorer Console
           </Button>
           <Button variant="secondary" onClick={() => navigate('/profile')}>

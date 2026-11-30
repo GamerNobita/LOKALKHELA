@@ -74,6 +74,7 @@ interface YouTubeLivePlayerProps {
   youtubeVideoId?: string | null;
   youtubeWatchUrl?: string | null;
   facebookLiveUrl?: string | null;
+  facebookPageName?: string | null;
   status: StreamStatus;
   qualityProfile: QualityProfileId;
   broadcastNotes?: string | null;
@@ -83,6 +84,7 @@ export const YouTubeLivePlayer: React.FC<YouTubeLivePlayerProps> = ({
   youtubeVideoId,
   youtubeWatchUrl,
   facebookLiveUrl,
+  facebookPageName,
   status,
   qualityProfile,
   broadcastNotes,
@@ -210,7 +212,9 @@ export const YouTubeLivePlayer: React.FC<YouTubeLivePlayerProps> = ({
               rel="noopener noreferrer"
               className="inline-flex items-center gap-1.5 text-[#93C5FD] hover:text-white underline underline-offset-4 min-h-[32px]"
             >
-              <span>Watch on Facebook</span>
+              <span>
+                {facebookPageName ? `Watch on Facebook (${facebookPageName})` : 'Watch on Facebook'}
+              </span>
               <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
             </a>
           )}

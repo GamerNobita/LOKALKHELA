@@ -55,6 +55,7 @@ export interface TournamentRow {
 export interface MatchRow {
   id: string;
   tournament_id: string | null;
+  owner_id?: string | null;
   title: string;
   format_label: string;
   overs_limit: number;

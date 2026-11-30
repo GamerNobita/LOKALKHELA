@@ -1,13 +1,19 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { LogOut, ShieldCheck, ClipboardList } from 'lucide-react';
+import { LogOut, ShieldCheck, ClipboardList, CalendarPlus } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useLanguage } from '../i18n/LanguageContext';
-import { fetchMyAssignedMatches } from '../services/api';
-import type { MatchMemberRow } from '../types/database';
+import { fetchMyMatchHistory } from '../services/api';
+import type { UserMatchHistoryEntry } from '../lib/matchPermissions';
 import { Card } from '../components/ui/Card';
 import { Button } from '../components/ui/Button';
 import { Input } from '../components/ui/Input';
+
+const ROLE_LABELS: Record<UserMatchHistoryEntry['participationRole'], string> = {
+  owner: 'Match Owner',
+  scorer: 'Scorer',
+  assistant_scorer: 'Assistant Scorer',
+};
 
 export const ProfilePage: React.FC = () => {
   const { isConfigured, loading, user, profile, role, updateProfile, signOut } = useAuth();
@@ -20,7 +26,8 @@ export const ProfilePage: React.FC = () => {
   );
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
-  const [assignments, setAssignments] = useState<MatchMemberRow[]>([]);
+  const [matchHistory, setMatchHistory] = useState<UserMatchHistoryEntry[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
 
   useEffect(() => {
     if (profile) {
@@ -30,11 +37,22 @@ export const ProfilePage: React.FC = () => {
   }, [profile]);
 
   useEffect(() => {
-    if (user && isConfigured) {
-      fetchMyAssignedMatches(user.id)
-        .then(setAssignments)
-        .catch(() => setAssignments([]));
-    }
+    if (!user || !isConfigured) return;
+    let active = true;
+    setHistoryLoading(true);
+    fetchMyMatchHistory(user.id)
+      .then((entries) => {
+        if (active) setMatchHistory(entries);
+      })
+      .catch(() => {
+        if (active) setMatchHistory([]);
+      })
+      .finally(() => {
+        if (active) setHistoryLoading(false);
+      });
+    return () => {
+      active = false;
+    };
   }, [user, isConfigured]);
 
   if (!isConfigured) {
@@ -42,7 +60,7 @@ export const ProfilePage: React.FC = () => {
       <Card className="max-w-lg mx-auto my-8 space-y-3">
         <h1 className="font-display text-2xl font-bold text-white">User Profile</h1>
         <p className="text-sm text-[#94A3B8]">
-          Connect Supabase environment variables (`VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY`) to enable user accounts and profile management.
+          Connect Supabase environment variables (`VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY`) to enable user accounts, match history, and profile management.
         </p>
         <Link
           to="/auth"
@@ -62,7 +80,7 @@ export const ProfilePage: React.FC = () => {
     return (
       <Card className="max-w-md mx-auto my-8 space-y-4 text-center">
         <h1 className="font-display text-2xl font-bold text-white">Not Signed In</h1>
-        <p className="text-sm text-[#94A3B8]">Sign in to view your role, assigned matches, and profile.</p>
+        <p className="text-sm text-[#94A3B8]">Sign in to view your matches, scorer invitations, and profile.</p>
         <Link
           to="/auth"
           className="inline-flex items-center justify-center min-h-[44px] px-6 rounded-xl bg-[#15803D] text-white text-sm font-semibold"
@@ -72,6 +90,9 @@ export const ProfilePage: React.FC = () => {
       </Card>
     );
   }
+
+  const isEmailVerified = Boolean(user.email_confirmed_at || user.confirmed_at);
+  const isAccountActive = isEmailVerified && (profile ? profile.is_approved : true);
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -96,7 +117,7 @@ export const ProfilePage: React.FC = () => {
   };
 
   return (
-    <div className="max-w-2xl mx-auto space-y-6">
+    <div className="max-w-3xl mx-auto space-y-6">
       <div className="flex items-center justify-between gap-4">
         <div>
           <h1 className="font-display text-3xl sm:text-4xl font-bold text-white">My Profile</h1>
@@ -109,21 +130,38 @@ export const ProfilePage: React.FC = () => {
       </div>
 
       <Card className="space-y-3">
-        <div className="flex items-center gap-2 text-white">
-          <ShieldCheck className="w-5 h-5 text-[#22C55E]" aria-hidden="true" />
-          <h2 className="text-base font-semibold">Account Role &amp; Access</h2>
+        <div className="flex items-center justify-between gap-3 flex-wrap">
+          <div className="flex items-center gap-2 text-white">
+            <ShieldCheck className="w-5 h-5 text-[#22C55E]" aria-hidden="true" />
+            <h2 className="text-base font-semibold">Account &amp; Match Permissions</h2>
+          </div>
+          <Link
+            to="/admin"
+            className="inline-flex items-center gap-1.5 min-h-[40px] px-4 rounded-xl bg-[#15803D] hover:bg-[#166534] text-white text-xs font-semibold whitespace-nowrap shrink-0"
+          >
+            <CalendarPlus className="w-4 h-4" aria-hidden="true" />
+            <span>Open Match Hub</span>
+          </Link>
         </div>
-        <div className="flex flex-wrap items-center gap-4 text-sm text-[#CBD5E1]">
-          <span>
-            Role: <strong className="text-white uppercase">{role}</strong>
-          </span>
-          <span aria-hidden="true">·</span>
+        <div className="flex flex-wrap items-center gap-3 text-sm text-[#CBD5E1]">
           <span>
             Status:{' '}
-            <strong className={profile?.is_approved ? 'text-[#22C55E]' : 'text-[#FBBF24]'}>
-              {profile?.is_approved ? 'Approved' : 'Pending Approval'}
+            <strong className={isAccountActive ? 'text-[#22C55E]' : 'text-[#FBBF24]'}>
+              {!isEmailVerified
+                ? 'Email Verification Required'
+                : isAccountActive
+                ? 'Verified & Active (Can Create, Score & Stream Matches)'
+                : 'Account Suspended'}
             </strong>
           </span>
+          {(role === 'owner' || role === 'admin') && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span>
+                Platform Role: <strong className="text-white">{role}</strong>
+              </span>
+            </>
+          )}
         </div>
       </Card>
 
@@ -161,21 +199,79 @@ export const ProfilePage: React.FC = () => {
         </form>
       </Card>
 
-      <Card className="space-y-3">
-        <div className="flex items-center gap-2 text-white">
-          <ClipboardList className="w-5 h-5 text-[#22C55E]" aria-hidden="true" />
-          <h2 className="text-base font-semibold">Assigned Matches</h2>
+      <Card className="space-y-4">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-white">
+            <ClipboardList className="w-5 h-5 text-[#22C55E]" aria-hidden="true" />
+            <h2 className="text-base font-semibold">My Match History</h2>
+          </div>
+          <span className="font-mono tabular-nums text-xs text-[#94A3B8]">
+            {matchHistory.length} {matchHistory.length === 1 ? 'match' : 'matches'}
+          </span>
         </div>
-        {assignments.length === 0 ? (
-          <p className="text-xs sm:text-sm text-[#94A3B8]">
-            You have no match-specific scorer assignments yet.
-          </p>
+
+        {historyLoading ? (
+          <p className="text-xs sm:text-sm text-[#94A3B8]">Loading your match history...</p>
+        ) : matchHistory.length === 0 ? (
+          <div className="space-y-3">
+            <p className="text-xs sm:text-sm text-[#94A3B8]">
+              You have not created a match or accepted a scorer invitation yet.
+            </p>
+            <Link
+              to="/admin"
+              className="inline-flex items-center justify-center min-h-[40px] px-4 rounded-xl bg-[#172542] hover:bg-[#1E3259] border border-white/10 text-xs font-semibold text-white whitespace-nowrap"
+            >
+              Create Your First Match
+            </Link>
+          </div>
         ) : (
           <ul className="divide-y divide-white/10 text-sm">
-            {assignments.map((a) => (
-              <li key={a.id} className="py-2.5 flex items-center justify-between">
-                <span className="font-mono text-xs text-white">{a.match_id}</span>
-                <span className="text-xs text-[#22C55E] font-semibold">{a.member_role}</span>
+            {matchHistory.map(({ match, participationRole }) => (
+              <li
+                key={match.id}
+                className="py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+              >
+                <div className="space-y-1 min-w-0">
+                  <p className="font-semibold text-white truncate">{match.title}</p>
+                  <p className="text-xs text-[#94A3B8] flex flex-wrap items-center gap-1.5">
+                    <span className="text-[#22C55E] font-medium">
+                      {ROLE_LABELS[participationRole]}
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span>{match.format_label}</span>
+                    <span aria-hidden="true">·</span>
+                    <span>{match.status.replace('_', ' ')}</span>
+                    <span aria-hidden="true">·</span>
+                    <span className="font-mono tabular-nums">
+                      {new Date(match.scheduled_at).toLocaleDateString()}
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span className="truncate">{match.venue}</span>
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <Link
+                    to={`/scorer?matchId=${match.id}`}
+                    className="inline-flex items-center justify-center min-h-[40px] px-3.5 rounded-lg bg-[#15803D] hover:bg-[#166534] text-xs font-semibold text-white whitespace-nowrap"
+                  >
+                    Score
+                  </Link>
+                  {participationRole === 'owner' && (
+                    <Link
+                      to={`/admin?matchId=${match.id}`}
+                      className="inline-flex items-center justify-center min-h-[40px] px-3.5 rounded-lg bg-[#172542] hover:bg-[#1E3259] border border-white/10 text-xs font-medium text-white whitespace-nowrap"
+                    >
+                      Manage
+                    </Link>
+                  )}
+                  <Link
+                    to={`/match/${match.id}`}
+                    className="inline-flex items-center justify-center min-h-[40px] px-3 rounded-lg bg-transparent hover:bg-white/5 border border-white/10 text-xs font-medium text-[#CBD5E1] whitespace-nowrap"
+                  >
+                    View
+                  </Link>
+                </div>
               </li>
             ))}
           </ul>

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import {
   CalendarPlus,
   Users,
@@ -13,10 +13,16 @@ import {
   ExternalLink,
   ShieldCheck,
   AlertTriangle,
+  Play,
+  ClipboardList,
 } from 'lucide-react';
 import { SAMPLE_MATCHES, SAMPLE_TEAMS, SAMPLE_TOURNAMENTS } from '../data/sampleMatches';
 import { useLanguage } from '../i18n/LanguageContext';
 import { useAuth } from '../contexts/AuthContext';
+import {
+  filterOwnedMatchesForManagement,
+  type UserMatchHistoryEntry,
+} from '../lib/matchPermissions';
 import {
   adminRevokeMatchMember,
   adminSetUserRole,
@@ -24,12 +30,19 @@ import {
   createPlayer,
   createTeam,
   fetchAllProfilesForAdmin,
-  fetchPublicMatches,
-  fetchRecentScoreEventsForAdmin,
+  fetchMyMatchHistory,
+  fetchMyOwnedMatches,
+  fetchScoreEventsForOwnedMatches,
   fetchTeams,
   fetchTournaments,
+  updateMatchOwnerSettings,
   type ScoreEventAuditRow,
 } from '../services/api';
+import {
+  createInningsForMatch,
+  fetchInningsForMatch,
+  type InningsDbRow,
+} from '../services/scoringService';
 import {
   approveMatchMember,
   createMatchInvitation,
@@ -47,6 +60,7 @@ import {
 } from '../services/streamService';
 import {
   calculateRequiredUploadMbps,
+  DUAL_RTMPS_ENCODER_GUIDE,
   MULTI_PHONE_CHECKLIST,
   SINGLE_PHONE_CHECKLIST,
   STREAM_QUALITY_PROFILES,
@@ -94,8 +108,14 @@ type AdminTab =
 
 export const AdminDashboardPage: React.FC = () => {
   const { t } = useLanguage();
-  const { isConfigured, user } = useAuth();
-  const [activeTab, setActiveTab] = useState<AdminTab>('overview');
+  const { isConfigured, user, role } = useAuth();
+  const [searchParams] = useSearchParams();
+  const requestedMatchId = searchParams.get('matchId') ?? '';
+  const isPlatformAdmin = role === 'owner' || role === 'admin';
+
+  const [activeTab, setActiveTab] = useState<AdminTab>(() =>
+    requestedMatchId ? 'match-setup' : 'overview'
+  );
   const [oversDraft, setOversDraft] = useState('10');
   const [playersDraft, setPlayersDraft] = useState('11');
   const [venueDraft, setVenueDraft] = useState('Dharmasagar Outer Ground');
@@ -121,10 +141,21 @@ export const AdminDashboardPage: React.FC = () => {
   const [profilesLoading, setProfilesLoading] = useState(false);
   const [roleStatusMsg, setRoleStatusMsg] = useState<string | null>(null);
 
-  // Invitations & match members state
+  // Owned match settings & innings management state
   const [dbMatches, setDbMatches] = useState<MatchRow[]>([]);
-  const [inviteMatchId, setInviteMatchId] = useState<string>('');
-  const [inviteRole, setInviteRole] = useState<'scorer' | 'assistant_scorer' | 'admin'>('scorer');
+  const [matchHistory, setMatchHistory] = useState<UserMatchHistoryEntry[]>([]);
+  const [managedMatchId, setManagedMatchId] = useState<string>(requestedMatchId);
+  const [managedStatus, setManagedStatus] = useState<MatchRow['status']>('scheduled');
+  const [managedTossWinnerId, setManagedTossWinnerId] = useState<string>('');
+  const [managedTossDecision, setManagedTossDecision] = useState<'bat' | 'bowl' | ''>('');
+  const [managedInnings, setManagedInnings] = useState<InningsDbRow[]>([]);
+  const [managedBattingFirst, setManagedBattingFirst] = useState<'team_a' | 'team_b'>('team_a');
+  const [managedTargetRuns, setManagedTargetRuns] = useState<string>('');
+  const [managedSaving, setManagedSaving] = useState<boolean>(false);
+
+  // Invitations & match members state
+  const [inviteMatchId, setInviteMatchId] = useState<string>(requestedMatchId);
+  const [inviteRole, setInviteRole] = useState<'scorer' | 'assistant_scorer'>('scorer');
   const [inviteMaxUses, setInviteMaxUses] = useState<number>(1);
   const [inviteExpiresHours, setInviteExpiresHours] = useState<number>(24);
   const [inviteNeedsApproval, setInviteNeedsApproval] = useState<boolean>(false);
@@ -135,9 +166,10 @@ export const AdminDashboardPage: React.FC = () => {
   const [inviteStatusMsg, setInviteStatusMsg] = useState<string | null>(null);
 
   // Stream session state
-  const [streamMatchId, setStreamMatchId] = useState<string>('');
+  const [streamMatchId, setStreamMatchId] = useState<string>(requestedMatchId);
   const [streamYoutubeInput, setStreamYoutubeInput] = useState<string>('');
   const [streamFacebookUrl, setStreamFacebookUrl] = useState<string>('');
+  const [streamFacebookPageName, setStreamFacebookPageName] = useState<string>('');
   const [streamStatus, setStreamStatus] = useState<StreamStatus>('planned');
   const [streamProfile, setStreamProfile] = useState<QualityProfileId>('720p');
   const [enableYtDest, setEnableYtDest] = useState<boolean>(true);
@@ -148,7 +180,7 @@ export const AdminDashboardPage: React.FC = () => {
   const [streamSaving, setStreamSaving] = useState<boolean>(false);
 
   // Overlay config state
-  const [overlayMatchId, setOverlayMatchId] = useState<string>('');
+  const [overlayMatchId, setOverlayMatchId] = useState<string>(requestedMatchId);
   const [overlayLayout, setOverlayLayout] = useState<OverlayLayout>(DEFAULT_OVERLAY_CONFIG.layout);
   const [overlayFontScale, setOverlayFontScale] = useState<OverlayFontScale>(
     DEFAULT_OVERLAY_CONFIG.fontScale
@@ -165,6 +197,79 @@ export const AdminDashboardPage: React.FC = () => {
   const [estActiveMatches, setEstActiveMatches] = useState<number>(1);
   const [estDbMb, setEstDbMb] = useState<number>(25);
 
+  const syncMatchSelectors = useCallback(
+    (ownedRows: MatchRow[], preferredMatchId?: string) => {
+      const targetId =
+        preferredMatchId && ownedRows.some((m) => m.id === preferredMatchId)
+          ? preferredMatchId
+          : requestedMatchId && ownedRows.some((m) => m.id === requestedMatchId)
+          ? requestedMatchId
+          : ownedRows[0]?.id ?? '';
+
+      setManagedMatchId((prev) =>
+        preferredMatchId
+          ? targetId
+          : prev && ownedRows.some((m) => m.id === prev)
+          ? prev
+          : targetId
+      );
+      setInviteMatchId((prev) =>
+        preferredMatchId
+          ? targetId
+          : prev && ownedRows.some((m) => m.id === prev)
+          ? prev
+          : targetId
+      );
+      setStreamMatchId((prev) =>
+        preferredMatchId
+          ? targetId
+          : prev && ownedRows.some((m) => m.id === prev)
+          ? prev
+          : targetId
+      );
+      setOverlayMatchId((prev) =>
+        preferredMatchId
+          ? targetId
+          : prev && ownedRows.some((m) => m.id === prev)
+          ? prev
+          : targetId
+      );
+    },
+    [requestedMatchId]
+  );
+
+  const loadOwnedMatchesAndHistory = useCallback(
+    async (preferredMatchId?: string) => {
+      if (!isConfigured || !user) return [];
+      const [rawOwned, history] = await Promise.all([
+        fetchMyOwnedMatches(user.id),
+        fetchMyMatchHistory(user.id),
+      ]);
+      const ownedRows = filterOwnedMatchesForManagement(rawOwned, user.id);
+      setDbMatches(ownedRows);
+      setMatchHistory(history);
+      syncMatchSelectors(ownedRows, preferredMatchId);
+      return ownedRows;
+    },
+    [isConfigured, user, syncMatchSelectors]
+  );
+
+  const loadManagedMatchInnings = useCallback(
+    async (matchId: string) => {
+      if (!isConfigured || !matchId) {
+        setManagedInnings([]);
+        return;
+      }
+      try {
+        const list = await fetchInningsForMatch(matchId);
+        setManagedInnings(list);
+      } catch (err) {
+        setSetupErrorMsg(err instanceof Error ? err.message : 'Unable to load match innings.');
+      }
+    },
+    [isConfigured]
+  );
+
   const loadInviteContext = useCallback(async (matchId: string) => {
     if (!isConfigured || !matchId) return;
     try {
@@ -180,23 +285,23 @@ export const AdminDashboardPage: React.FC = () => {
   }, [isConfigured]);
 
   useEffect(() => {
-    if (activeTab === 'users' && isConfigured) {
+    if (!isConfigured || !user) return;
+    loadOwnedMatchesAndHistory().catch((err: Error) => setSetupErrorMsg(err.message));
+  }, [isConfigured, user, loadOwnedMatchesAndHistory]);
+
+  useEffect(() => {
+    if (activeTab === 'users' && isConfigured && isPlatformAdmin) {
       setProfilesLoading(true);
       fetchAllProfilesForAdmin()
         .then(setProfiles)
         .catch((err: Error) => setRoleStatusMsg(err.message))
         .finally(() => setProfilesLoading(false));
     }
-    if (activeTab === 'match-setup' && isConfigured) {
-      Promise.all([
-        fetchTeams(),
-        fetchTournaments(),
-        fetchRecentScoreEventsForAdmin(15),
-      ])
-        .then(([teams, tournaments, events]) => {
+    if ((activeTab === 'overview' || activeTab === 'match-setup') && isConfigured && user) {
+      Promise.all([fetchTeams(), fetchTournaments(), loadOwnedMatchesAndHistory()])
+        .then(async ([teams, tournaments, ownedRows]) => {
           setDbTeams(teams);
           setDbTournaments(tournaments);
-          setAuditEvents(events);
           if (teams.length >= 2 && !teamAIdDraft && !teamBIdDraft) {
             setTeamAIdDraft(teams[0].id);
             setTeamBIdDraft(teams[1].id);
@@ -204,42 +309,47 @@ export const AdminDashboardPage: React.FC = () => {
           if (teams.length >= 1 && !newPlayerTeamId) {
             setNewPlayerTeamId(teams[0].id);
           }
+          const events = await fetchScoreEventsForOwnedMatches(
+            ownedRows.map((m) => m.id),
+            15
+          );
+          setAuditEvents(events);
         })
         .catch((err: Error) => setSetupErrorMsg(err.message));
     }
     if (
       (activeTab === 'invitations' || activeTab === 'streaming' || activeTab === 'overlay') &&
-      isConfigured
+      isConfigured &&
+      user
     ) {
-      fetchPublicMatches()
-        .then((rows) => {
-          setDbMatches(rows);
-          if (rows.length > 0 && !inviteMatchId) {
-            setInviteMatchId(rows[0].id);
-          }
-          if (rows.length > 0 && !streamMatchId) {
-            setStreamMatchId(rows[0].id);
-          }
-          if (rows.length > 0 && !overlayMatchId) {
-            setOverlayMatchId(rows[0].id);
-          }
-        })
-        .catch((err: Error) => {
-          setInviteStatusMsg(err.message);
-          setStreamErrorMsg(err.message);
-          setOverlayErrorMsg(err.message);
-        });
+      loadOwnedMatchesAndHistory().catch((err: Error) => {
+        setInviteStatusMsg(err.message);
+        setStreamErrorMsg(err.message);
+        setOverlayErrorMsg(err.message);
+      });
     }
   }, [
     activeTab,
     isConfigured,
-    inviteMatchId,
-    streamMatchId,
-    overlayMatchId,
+    user,
+    isPlatformAdmin,
     teamAIdDraft,
     teamBIdDraft,
     newPlayerTeamId,
+    loadOwnedMatchesAndHistory,
   ]);
+
+  useEffect(() => {
+    const selected = dbMatches.find((m) => m.id === managedMatchId);
+    if (selected) {
+      setManagedStatus(selected.status);
+      setManagedTossWinnerId(selected.toss_winner_team_id ?? '');
+      setManagedTossDecision(selected.toss_decision ?? '');
+      loadManagedMatchInnings(selected.id);
+    } else {
+      setManagedInnings([]);
+    }
+  }, [dbMatches, managedMatchId, loadManagedMatchInnings]);
 
   useEffect(() => {
     if (activeTab === 'invitations' && inviteMatchId) {
@@ -258,16 +368,18 @@ export const AdminDashboardPage: React.FC = () => {
             bundle.session.youtube_watch_url ?? bundle.session.youtube_video_id ?? ''
           );
           setStreamFacebookUrl(bundle.session.facebook_live_url ?? '');
+          const fbDest = bundle.destinations.find((d) => d.platform === 'facebook');
+          const ytDest = bundle.destinations.find((d) => d.platform === 'youtube');
+          setStreamFacebookPageName(fbDest?.facebook_page_name ?? '');
           setStreamStatus(bundle.session.status);
           setStreamProfile(bundle.session.selected_quality_profile);
           setStreamNotes(bundle.session.broadcast_notes ?? '');
-          const ytDest = bundle.destinations.find((d) => d.platform === 'youtube');
-          const fbDest = bundle.destinations.find((d) => d.platform === 'facebook');
           setEnableYtDest(ytDest ? ytDest.is_enabled : Boolean(bundle.session.youtube_video_id));
           setEnableFbDest(fbDest ? fbDest.is_enabled : Boolean(bundle.session.facebook_live_url));
         } else {
           setStreamYoutubeInput('');
           setStreamFacebookUrl('');
+          setStreamFacebookPageName('');
           setStreamStatus('planned');
           setStreamProfile('720p');
           setStreamNotes('');
@@ -367,11 +479,79 @@ export const AdminDashboardPage: React.FC = () => {
         scheduled_at: new Date(scheduledAtDraft).toISOString(),
         is_public: true,
       });
-      setDraftNotice(`Match "${created.title}" created and published in Supabase.`);
-      const refreshed = await fetchPublicMatches();
-      setDbMatches(refreshed);
+      setDraftNotice(`Match "${created.title}" created. You are the Match Owner.`);
+      const refreshed = await loadOwnedMatchesAndHistory(created.id);
+      const events = await fetchScoreEventsForOwnedMatches(
+        refreshed.map((m) => m.id),
+        15
+      );
+      setAuditEvents(events);
     } catch (err) {
       setSetupErrorMsg(err instanceof Error ? err.message : 'Unable to create match.');
+    }
+  };
+
+  const handleUpdateManagedMatch = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!managedMatchId) return;
+    setManagedSaving(true);
+    setSetupErrorMsg(null);
+    setDraftNotice(null);
+    try {
+      const updated = await updateMatchOwnerSettings(managedMatchId, {
+        status: managedStatus,
+        toss_winner_team_id: managedTossWinnerId || null,
+        toss_decision: managedTossDecision || null,
+      });
+      await loadOwnedMatchesAndHistory(updated.id);
+      setDraftNotice(`Updated match settings for "${updated.title}".`);
+    } catch (err) {
+      setSetupErrorMsg(err instanceof Error ? err.message : 'Unable to update match settings.');
+    } finally {
+      setManagedSaving(false);
+    }
+  };
+
+  const handleCreateManagedInnings = async (inningsNumber: 1 | 2) => {
+    const selected = dbMatches.find((m) => m.id === managedMatchId);
+    if (!selected) return;
+    setManagedSaving(true);
+    setSetupErrorMsg(null);
+    setDraftNotice(null);
+    try {
+      const firstInnings = managedInnings.find((i) => i.innings_number === 1);
+      const battingTeamId =
+        inningsNumber === 1
+          ? managedBattingFirst === 'team_a'
+            ? selected.team_a_id
+            : selected.team_b_id
+          : firstInnings
+          ? firstInnings.bowling_team_id
+          : managedBattingFirst === 'team_a'
+          ? selected.team_b_id
+          : selected.team_a_id;
+      const bowlingTeamId =
+        battingTeamId === selected.team_a_id ? selected.team_b_id : selected.team_a_id;
+      const parsedTarget =
+        inningsNumber === 2 && managedTargetRuns.trim() !== ''
+          ? Number(managedTargetRuns)
+          : null;
+
+      await createInningsForMatch({
+        matchId: selected.id,
+        inningsNumber,
+        battingTeamId,
+        bowlingTeamId,
+        targetRuns: Number.isFinite(parsedTarget) ? parsedTarget : null,
+      });
+      await loadManagedMatchInnings(selected.id);
+      setDraftNotice(`Innings ${inningsNumber} initialized for "${selected.title}".`);
+    } catch (err) {
+      setSetupErrorMsg(
+        err instanceof Error ? err.message : `Unable to initialize Innings ${inningsNumber}.`
+      );
+    } finally {
+      setManagedSaving(false);
     }
   };
 
@@ -383,13 +563,13 @@ export const AdminDashboardPage: React.FC = () => {
             {t.adminDashboardTitle}
           </h1>
           <p className="text-xs sm:text-sm text-[#94A3B8]">
-            Owner / Admin mobile control center · Match setup, permissions, streaming &amp; QA
+            Match Owner workspace · Create matches, manage scorers, live streaming &amp; QA
           </p>
         </div>
 
         <div
           role="tablist"
-          aria-label="Admin workspace views"
+          aria-label="Match Hub workspace views"
           className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-[#111C33] border border-white/10 self-start"
         >
           {(
@@ -397,7 +577,7 @@ export const AdminDashboardPage: React.FC = () => {
               { id: 'overview', label: 'Overview' },
               { id: 'match-setup', label: 'Match Setup' },
               { id: 'invitations', label: 'Invitations' },
-              { id: 'users', label: 'Users' },
+              ...(isPlatformAdmin ? [{ id: 'users', label: 'Platform Users' } as const] : []),
               { id: 'streaming', label: 'Stream Profiles' },
               { id: 'overlay', label: 'Overlay' },
               { id: 'deploy-qa', label: 'Deploy & QA' },
@@ -431,7 +611,7 @@ export const AdminDashboardPage: React.FC = () => {
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
             <Card>
               <p className="text-xs text-[#94A3B8]">
-                {isConfigured ? 'Published Matches' : 'Sample Matches'}
+                {isConfigured ? 'My Owned Matches' : 'Sample Matches'}
               </p>
               <p className="font-mono tabular-nums text-2xl sm:text-3xl font-bold text-white mt-1">
                 {isConfigured ? dbMatches.length : SAMPLE_MATCHES.length}
@@ -458,6 +638,84 @@ export const AdminDashboardPage: React.FC = () => {
               </p>
             </Card>
           </div>
+
+          {isConfigured && (
+            <Card className="space-y-4">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-white">
+                  <ClipboardList className="w-5 h-5 text-[#22C55E]" aria-hidden="true" />
+                  <h2 className="text-base font-semibold">My Match History</h2>
+                </div>
+                <span className="font-mono tabular-nums text-xs text-[#94A3B8]">
+                  {matchHistory.length} {matchHistory.length === 1 ? 'match' : 'matches'}
+                </span>
+              </div>
+              {matchHistory.length === 0 ? (
+                <p className="text-xs sm:text-sm text-[#94A3B8]">
+                  You do not own or score any matches yet. Create a match in Match Setup or accept a scorer invite link.
+                </p>
+              ) : (
+                <ul className="divide-y divide-white/10 text-xs sm:text-sm">
+                  {matchHistory.map(({ match, participationRole }) => (
+                    <li
+                      key={match.id}
+                      className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                    >
+                      <div className="space-y-1 min-w-0">
+                        <p className="font-semibold text-white truncate">{match.title}</p>
+                        <p className="text-xs text-[#94A3B8] flex flex-wrap items-center gap-1.5">
+                          <span className="text-[#22C55E] font-medium">
+                            {participationRole === 'owner'
+                              ? 'Match Owner'
+                              : participationRole === 'assistant_scorer'
+                              ? 'Assistant Scorer'
+                              : 'Scorer'}
+                          </span>
+                          <span aria-hidden="true">·</span>
+                          <span>{match.format_label}</span>
+                          <span aria-hidden="true">·</span>
+                          <span>{match.status.replace('_', ' ')}</span>
+                          <span aria-hidden="true">·</span>
+                          <span className="font-mono tabular-nums">
+                            {new Date(match.scheduled_at).toLocaleDateString()}
+                          </span>
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        <Link
+                          to={`/scorer?matchId=${match.id}`}
+                          className="inline-flex items-center justify-center min-h-[40px] px-3.5 rounded-lg bg-[#15803D] hover:bg-[#166534] text-xs font-semibold text-white whitespace-nowrap"
+                        >
+                          Score
+                        </Link>
+                        {participationRole === 'owner' && (
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            onClick={() => {
+                              setManagedMatchId(match.id);
+                              setInviteMatchId(match.id);
+                              setStreamMatchId(match.id);
+                              setOverlayMatchId(match.id);
+                              setActiveTab('match-setup');
+                            }}
+                          >
+                            Manage
+                          </Button>
+                        )}
+                        <Link
+                          to={`/match/${match.id}`}
+                          className="inline-flex items-center justify-center min-h-[40px] px-3 rounded-lg border border-white/10 text-xs font-medium text-[#CBD5E1] hover:bg-white/5 whitespace-nowrap"
+                        >
+                          View
+                        </Link>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </Card>
+          )}
 
           {/* Core Workflows */}
           <div className="space-y-3">
@@ -683,6 +941,212 @@ export const AdminDashboardPage: React.FC = () => {
             </form>
           </Card>
 
+          {isConfigured && dbMatches.length > 0 && (() => {
+            const managedMatch = dbMatches.find((m) => m.id === managedMatchId) ?? dbMatches[0];
+            const hasInnings1 = managedInnings.some((i) => i.innings_number === 1);
+            const hasInnings2 = managedInnings.some((i) => i.innings_number === 2);
+
+            return (
+              <Card className="space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <h3 className="text-base font-semibold text-white">
+                      Manage My Match (Toss, Status &amp; Start Innings)
+                    </h3>
+                    <p className="text-xs text-[#94A3B8]">
+                      Only matches owned by you appear here. Initialize innings or update toss details anytime.
+                    </p>
+                  </div>
+                  <Link
+                    to={`/scorer?matchId=${managedMatch.id}`}
+                    className="inline-flex items-center justify-center min-h-[40px] px-4 rounded-xl bg-[#15803D] hover:bg-[#166534] text-xs font-semibold text-white whitespace-nowrap shrink-0"
+                  >
+                    Open Scorer Console
+                  </Link>
+                </div>
+
+                <form onSubmit={handleUpdateManagedMatch} className="space-y-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                    <div>
+                      <label htmlFor="managed-match-select" className="block text-xs text-[#94A3B8] mb-1">
+                        Owned Match
+                      </label>
+                      <select
+                        id="managed-match-select"
+                        value={managedMatch.id}
+                        onChange={(e) => setManagedMatchId(e.target.value)}
+                        className="w-full min-h-[44px] rounded-xl bg-[#0B1324] border border-white/15 px-3 text-xs text-white"
+                      >
+                        {dbMatches.map((m) => (
+                          <option key={m.id} value={m.id}>
+                            {m.title}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div>
+                      <label htmlFor="managed-status-select" className="block text-xs text-[#94A3B8] mb-1">
+                        Match Status
+                      </label>
+                      <select
+                        id="managed-status-select"
+                        value={managedStatus}
+                        onChange={(e) => setManagedStatus(e.target.value as MatchRow['status'])}
+                        className="w-full min-h-[44px] rounded-xl bg-[#0B1324] border border-white/15 px-3 text-xs text-white"
+                      >
+                        <option value="scheduled">Scheduled</option>
+                        <option value="live">Live</option>
+                        <option value="innings_break">Innings Break</option>
+                        <option value="completed">Completed</option>
+                        <option value="abandoned">Abandoned</option>
+                      </select>
+                    </div>
+
+                    <div>
+                      <label htmlFor="managed-toss-winner" className="block text-xs text-[#94A3B8] mb-1">
+                        Toss Winner
+                      </label>
+                      <select
+                        id="managed-toss-winner"
+                        value={managedTossWinnerId}
+                        onChange={(e) => setManagedTossWinnerId(e.target.value)}
+                        className="w-full min-h-[44px] rounded-xl bg-[#0B1324] border border-white/15 px-3 text-xs text-white"
+                      >
+                        <option value="">Not Decided</option>
+                        <option value={managedMatch.team_a_id}>
+                          {managedMatch.team_a?.name ?? 'Team A'}
+                        </option>
+                        <option value={managedMatch.team_b_id}>
+                          {managedMatch.team_b?.name ?? 'Team B'}
+                        </option>
+                      </select>
+                    </div>
+
+                    <div>
+                      <label htmlFor="managed-toss-decision" className="block text-xs text-[#94A3B8] mb-1">
+                        Toss Decision
+                      </label>
+                      <select
+                        id="managed-toss-decision"
+                        value={managedTossDecision}
+                        onChange={(e) =>
+                          setManagedTossDecision(
+                            e.target.value === 'bat' || e.target.value === 'bowl'
+                              ? e.target.value
+                              : ''
+                          )
+                        }
+                        className="w-full min-h-[44px] rounded-xl bg-[#0B1324] border border-white/15 px-3 text-xs text-white"
+                      >
+                        <option value="">Not Set</option>
+                        <option value="bat">Bat First</option>
+                        <option value="bowl">Bowl First</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <Button type="submit" size="sm" variant="secondary" disabled={managedSaving}>
+                    {managedSaving ? 'Saving...' : 'Save Match Settings'}
+                  </Button>
+                </form>
+
+                <div className="pt-4 border-t border-white/10 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-xs font-semibold text-[#CBD5E1]">
+                      Innings Initialization ({managedInnings.length}/2 created)
+                    </p>
+                  </div>
+
+                  {managedInnings.length > 0 && (
+                    <ul className="space-y-1.5 text-xs text-[#CBD5E1]">
+                      {managedInnings.map((inn) => (
+                        <li
+                          key={inn.id}
+                          className="rounded-lg bg-[#0B1324] border border-white/10 px-3 py-2 flex items-center justify-between gap-2"
+                        >
+                          <span>
+                            Innings {inn.innings_number}
+                            {inn.target_runs ? ` · Target ${inn.target_runs}` : ''}
+                          </span>
+                          <span className="text-[#94A3B8]">
+                            {inn.is_completed ? 'Completed' : 'Active'}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+
+                  {!hasInnings1 && (
+                    <div className="flex flex-col sm:flex-row sm:items-end gap-3">
+                      <div className="flex-1">
+                        <label
+                          htmlFor="managed-batting-first"
+                          className="block text-xs text-[#94A3B8] mb-1"
+                        >
+                          1st Innings Batting Side
+                        </label>
+                        <select
+                          id="managed-batting-first"
+                          value={managedBattingFirst}
+                          onChange={(e) =>
+                            setManagedBattingFirst(
+                              e.target.value === 'team_b' ? 'team_b' : 'team_a'
+                            )
+                          }
+                          className="w-full min-h-[44px] rounded-xl bg-[#0B1324] border border-white/15 px-3 text-xs text-white"
+                        >
+                          <option value="team_a">
+                            {managedMatch.team_a?.name ?? 'Team A'}
+                          </option>
+                          <option value="team_b">
+                            {managedMatch.team_b?.name ?? 'Team B'}
+                          </option>
+                        </select>
+                      </div>
+                      <Button
+                        type="button"
+                        variant="primary"
+                        size="sm"
+                        disabled={managedSaving}
+                        onClick={() => handleCreateManagedInnings(1)}
+                      >
+                        <Play className="w-4 h-4" aria-hidden="true" />
+                        <span>Start 1st Innings</span>
+                      </Button>
+                    </div>
+                  )}
+
+                  {hasInnings1 && !hasInnings2 && (
+                    <div className="flex flex-col sm:flex-row sm:items-end gap-3">
+                      <div className="flex-1">
+                        <Input
+                          id="managed-target-runs"
+                          label="2nd Innings Target Runs (Optional)"
+                          type="number"
+                          min={1}
+                          value={managedTargetRuns}
+                          onChange={(e) => setManagedTargetRuns(e.target.value)}
+                          placeholder="e.g. 120"
+                        />
+                      </div>
+                      <Button
+                        type="button"
+                        variant="primary"
+                        size="sm"
+                        disabled={managedSaving}
+                        onClick={() => handleCreateManagedInnings(2)}
+                      >
+                        <Play className="w-4 h-4" aria-hidden="true" />
+                        <span>Start 2nd Innings</span>
+                      </Button>
+                    </div>
+                  )}
+                </div>
+              </Card>
+            );
+          })()}
+
           {isConfigured && (
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
               <Card className="space-y-4">
@@ -827,14 +1291,23 @@ export const AdminDashboardPage: React.FC = () => {
             </h2>
             {!isConfigured ? (
               <p className="text-sm text-[#94A3B8]">
-                Connect Supabase environment variables and run migration 005 to create expiring, single-use scorer invitations and manage match permissions.
+                Connect Supabase environment variables and run migrations 005 and 006 to create expiring, match-scoped scorer invitations for your own matches.
               </p>
+            ) : dbMatches.length === 0 ? (
+              <div className="space-y-3">
+                <p className="text-sm text-[#94A3B8]">
+                  Create a match in Match Setup first before generating scorer invitations.
+                </p>
+                <Button type="button" size="sm" variant="secondary" onClick={() => setActiveTab('match-setup')}>
+                  Go to Match Setup
+                </Button>
+              </div>
             ) : (
               <form onSubmit={handleCreateInvitation} className="space-y-4">
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                   <div>
                     <label htmlFor="invite-match" className="block text-xs text-[#94A3B8] mb-1">
-                      Match
+                      My Owned Match
                     </label>
                     <select
                       id="invite-match"
@@ -858,13 +1331,14 @@ export const AdminDashboardPage: React.FC = () => {
                       id="invite-role"
                       value={inviteRole}
                       onChange={(e) =>
-                        setInviteRole(e.target.value as 'scorer' | 'assistant_scorer' | 'admin')
+                        setInviteRole(
+                          e.target.value === 'assistant_scorer' ? 'assistant_scorer' : 'scorer'
+                        )
                       }
                       className="w-full min-h-[44px] rounded-xl bg-[#0B1324] border border-white/15 px-3 text-xs text-white"
                     >
                       <option value="scorer">Scorer</option>
                       <option value="assistant_scorer">Assistant Scorer</option>
-                      <option value="admin">Match Admin</option>
                     </select>
                   </div>
 
@@ -896,7 +1370,7 @@ export const AdminDashboardPage: React.FC = () => {
                     onChange={(e) => setInviteNeedsApproval(e.target.checked)}
                     className="w-4 h-4 accent-[#15803D]"
                   />
-                  <span>Require manual Admin approval after user accepts link</span>
+                  <span>Require manual Match Owner approval after user accepts link</span>
                 </label>
 
                 <div className="flex flex-wrap items-center gap-3">
@@ -1049,11 +1523,11 @@ export const AdminDashboardPage: React.FC = () => {
         </div>
       )}
 
-      {activeTab === 'users' && (
+      {activeTab === 'users' && isPlatformAdmin && (
         <Card className="space-y-4">
           <div className="flex items-center justify-between gap-4">
             <h2 className="text-base sm:text-lg font-semibold text-white">
-              User Roles &amp; Approvals
+              Platform Administration · User Accounts
             </h2>
             {roleStatusMsg && (
               <span className="text-xs text-[#4ADE80]">{roleStatusMsg}</span>
@@ -1124,17 +1598,26 @@ export const AdminDashboardPage: React.FC = () => {
             <div className="flex items-center gap-2 text-white">
               <Radio className="w-5 h-5 text-[#22C55E]" aria-hidden="true" />
               <h2 className="text-base sm:text-lg font-semibold">
-                Match Stream Session &amp; Public Destinations
+                Per-Owner Stream Session &amp; Public Destinations
               </h2>
             </div>
             <p className="text-xs sm:text-sm text-[#94A3B8] leading-relaxed">
-              Store public YouTube Live and Facebook watch links here. Never paste private RTMPS stream keys into LocalKhela — configure stream keys directly inside your external Android encoder app.
+              Stream directly to your own YouTube channel and your own Facebook Page via an external dual-RTMPS mobile encoder. LocalKhela never relays video and never stores RTMPS stream keys — enter stream keys only inside your mobile encoder app.
             </p>
 
             {!isConfigured ? (
               <p className="text-xs sm:text-sm text-[#CBD5E1] rounded-xl bg-[#0B1324] border border-white/10 p-3">
                 Connect Supabase environment variables to save live stream sessions for specific matches. You can still review quality profiles, upload requirements, and encoder checklists below.
               </p>
+            ) : dbMatches.length === 0 ? (
+              <div className="space-y-3 rounded-xl bg-[#0B1324] border border-white/10 p-3">
+                <p className="text-xs sm:text-sm text-[#CBD5E1]">
+                  Create a match in Match Setup first. Only matches owned by you can have stream sessions configured here.
+                </p>
+                <Button type="button" size="sm" variant="secondary" onClick={() => setActiveTab('match-setup')}>
+                  Go to Match Setup
+                </Button>
+              </div>
             ) : (
               <form
                 onSubmit={async (e) => {
@@ -1148,6 +1631,7 @@ export const AdminDashboardPage: React.FC = () => {
                         matchId: streamMatchId,
                         youtubeInput: streamYoutubeInput,
                         facebookLiveUrl: streamFacebookUrl,
+                        facebookPageName: streamFacebookPageName,
                         status: streamStatus,
                         selectedQualityProfile: streamProfile,
                         broadcastNotes: streamNotes,
@@ -1170,7 +1654,7 @@ export const AdminDashboardPage: React.FC = () => {
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div>
                     <label htmlFor="stream-match" className="block text-xs text-[#94A3B8] mb-1">
-                      Match
+                      My Owned Match
                     </label>
                     <select
                       id="stream-match"
@@ -1221,18 +1705,26 @@ export const AdminDashboardPage: React.FC = () => {
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <Input
                     id="stream-youtube-url"
-                    label="Public YouTube Live Watch URL or Video ID"
+                    label="Your YouTube Live Watch URL or Video ID"
                     type="text"
                     value={streamYoutubeInput}
                     onChange={(e) => setStreamYoutubeInput(e.target.value)}
                     placeholder="https://youtube.com/watch?v=..."
                   />
                   <Input
+                    id="stream-facebook-page-name"
+                    label="Your Facebook Page Name (Optional)"
+                    type="text"
+                    value={streamFacebookPageName}
+                    onChange={(e) => setStreamFacebookPageName(e.target.value)}
+                    placeholder="e.g. Cumilla Cricket Club"
+                  />
+                  <Input
                     id="stream-facebook-url"
-                    label="Public Facebook Page Live Watch URL (Optional)"
+                    label="Your Facebook Page Live Watch URL (Optional)"
                     type="url"
                     value={streamFacebookUrl}
                     onChange={(e) => setStreamFacebookUrl(e.target.value)}
@@ -1257,7 +1749,7 @@ export const AdminDashboardPage: React.FC = () => {
                       onChange={(e) => setEnableFbDest(e.target.checked)}
                       className="w-4 h-4 accent-[#15803D]"
                     />
-                    <span>Facebook Destination Active (Dual Output)</span>
+                    <span>My Facebook Page Active (Dual Output)</span>
                   </label>
                 </div>
 
@@ -1286,6 +1778,35 @@ export const AdminDashboardPage: React.FC = () => {
                 </Button>
               </form>
             )}
+          </Card>
+
+          {/* Manual Dual-RTMPS Guide & Future Optional Meta OAuth Notice */}
+          <Card className="space-y-4">
+            <div className="space-y-1">
+              <h2 className="text-base sm:text-lg font-semibold text-white">
+                Manual Dual-RTMPS Setup (YouTube Live + Your Own Facebook Page)
+              </h2>
+              <p className="text-xs text-[#94A3B8]">
+                Each Match Owner streams directly to their own Facebook Page and YouTube channel via an external mobile encoder. Stream keys stay strictly inside your encoder app.
+              </p>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {DUAL_RTMPS_ENCODER_GUIDE.map((item) => (
+                <div
+                  key={item.step}
+                  className="rounded-xl bg-[#0B1324] border border-white/10 p-3.5 space-y-1 text-xs"
+                >
+                  <p className="font-semibold text-[#4ADE80]">
+                    Step {item.step}: {item.title}
+                  </p>
+                  <p className="text-[#CBD5E1] leading-relaxed">{item.detail}</p>
+                </div>
+              ))}
+            </div>
+            <p className="text-xs text-[#94A3B8] rounded-xl bg-[#0B1324] border border-white/10 p-3">
+              <strong className="text-white">Future Optional Meta OAuth:</strong> Optional one-click Facebook Page selection via Meta OAuth is documented in{' '}
+              <span className="font-mono text-[#CBD5E1]">docs/META_OAUTH_PLAN.md</span> and remains optional pending Meta App Review. Manual RTMPS configuration always works without Meta permissions.
+            </p>
           </Card>
 
           {/* Selectable 480p / 720p / 1080p Profiles & Bandwidth Requirement */}

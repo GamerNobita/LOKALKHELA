@@ -1,8 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
 import {
   AlertTriangle,
   CheckCircle2,
   CloudOff,
+  Play,
   RefreshCw,
   RotateCcw,
   ShieldAlert,
@@ -12,6 +14,10 @@ import { useAuth } from '../contexts/AuthContext';
 import { useLanguage } from '../i18n/LanguageContext';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { mergeDeliveryIdempotently, useMatchRealtime } from '../hooks/useMatchRealtime';
+import {
+  isMatchOwnedByUser,
+  type MatchParticipationRole,
+} from '../lib/matchPermissions';
 import {
   BOWLER_CREDITED_WICKETS,
   buildNextDelivery,
@@ -31,13 +37,14 @@ import {
 } from '../lib/offlineScoringQueue';
 import {
   commitDeliveryRpc,
+  createInningsForMatch,
   fetchDeliveriesForInnings,
   fetchInningsForMatch,
   fetchMatchPlayers,
   voidDeliveryRpc,
   type InningsDbRow,
 } from '../services/scoringService';
-import { fetchMyAssignedMatches, fetchPublicMatches } from '../services/api';
+import { fetchMyMatchHistory } from '../services/api';
 import type { MatchRow, PlayerRow } from '../types/database';
 import { Button } from '../components/ui/Button';
 import { Card } from '../components/ui/Card';
@@ -80,13 +87,21 @@ const WICKET_OPTIONS: { value: WicketType; label: string }[] = [
 
 export const ScoringConsolePage: React.FC = () => {
   const { t } = useLanguage();
-  const { isConfigured, user, role } = useAuth();
+  const { isConfigured, user } = useAuth();
+  const [searchParams] = useSearchParams();
+  const requestedMatchId = searchParams.get('matchId') ?? '';
   const isOnline = useOnlineStatus();
 
   // Remote Supabase match state (when configured)
   const [matches, setMatches] = useState<MatchRow[]>([]);
+  const [matchRoles, setMatchRoles] = useState<Record<string, MatchParticipationRole>>({});
+  const [loadingMatches, setLoadingMatches] = useState<boolean>(false);
   const [selectedMatchId, setSelectedMatchId] = useState<string>('');
+  const [inningsCount, setInningsCount] = useState<number>(0);
   const [activeInnings, setActiveInnings] = useState<InningsDbRow | null>(null);
+  const [inningsLoading, setInningsLoading] = useState<boolean>(false);
+  const [startingInnings, setStartingInnings] = useState<boolean>(false);
+  const [battingFirstChoice, setBattingFirstChoice] = useState<'team_a' | 'team_b'>('team_a');
   const [players, setPlayers] = useState<PlayerRow[]>([]);
   const [serverDeliveries, setServerDeliveries] = useState<Delivery[]>([]);
   const [pendingQueue, setPendingQueue] = useState<QueuedDeliveryItem[]>([]);
@@ -115,36 +130,46 @@ export const ScoringConsolePage: React.FC = () => {
 
   const isRemoteMode = isConfigured && Boolean(user) && Boolean(activeInnings);
 
-  // Load assigned / public matches when Supabase is configured
+  // Load only matches owned by user OR approved active match_members assignments
   useEffect(() => {
     if (!isConfigured || !user) return;
     let active = true;
+    setLoadingMatches(true);
 
     async function loadMatches() {
       try {
-        const [allMatches, myAssignments] = await Promise.all([
-          fetchPublicMatches(),
-          role === 'owner' || role === 'admin'
-            ? Promise.resolve([])
-            : fetchMyAssignedMatches(user!.id),
-        ]);
-
+        const historyEntries = await fetchMyMatchHistory(user!.id);
         if (!active) return;
 
-        const allowedIds = new Set(myAssignments.map((a) => a.match_id));
-        const filtered =
-          role === 'owner' || role === 'admin'
-            ? allMatches
-            : allMatches.filter((m) => allowedIds.has(m.id));
+        const authorizedMatches = historyEntries.map((entry) => entry.match);
+        const rolesMap: Record<string, MatchParticipationRole> = {};
+        for (const entry of historyEntries) {
+          rolesMap[entry.match.id] = entry.participationRole;
+        }
 
-        setMatches(filtered);
-        if (filtered.length > 0 && !selectedMatchId) {
-          setSelectedMatchId(filtered[0].id);
+        setMatches(authorizedMatches);
+        setMatchRoles(rolesMap);
+
+        if (authorizedMatches.length === 0) {
+          setSelectedMatchId('');
+          return;
+        }
+
+        if (requestedMatchId && authorizedMatches.some((m) => m.id === requestedMatchId)) {
+          setSelectedMatchId(requestedMatchId);
+        } else {
+          setSelectedMatchId((prev) =>
+            prev && authorizedMatches.some((m) => m.id === prev)
+              ? prev
+              : authorizedMatches[0].id
+          );
         }
       } catch (err) {
         if (active) {
-          setSyncError(err instanceof Error ? err.message : 'Unable to load matches.');
+          setSyncError(err instanceof Error ? err.message : 'Unable to load authorized matches.');
         }
+      } finally {
+        if (active) setLoadingMatches(false);
       }
     }
 
@@ -152,15 +177,17 @@ export const ScoringConsolePage: React.FC = () => {
     return () => {
       active = false;
     };
-  }, [isConfigured, user, role, selectedMatchId]);
+  }, [isConfigured, user, requestedMatchId]);
 
   const reloadRemoteInnings = useCallback(async (match: MatchRow) => {
+    setInningsLoading(true);
     try {
       const [inningsList, matchPlayers] = await Promise.all([
         fetchInningsForMatch(match.id),
         fetchMatchPlayers(match.team_a_id, match.team_b_id),
       ]);
       setPlayers(matchPlayers);
+      setInningsCount(inningsList.length);
 
       const currentInnings =
         inningsList.find((i) => !i.is_completed) ?? inningsList[inningsList.length - 1] ?? null;
@@ -186,9 +213,14 @@ export const ScoringConsolePage: React.FC = () => {
         setStrikerId(computed.activeStrikerId ?? battingRoster[0]?.id ?? '');
         setNonStrikerId(computed.activeNonStrikerId ?? battingRoster[1]?.id ?? '');
         setBowlerId(computed.activeBowlerId ?? bowlingRoster[0]?.id ?? '');
+      } else {
+        setServerDeliveries([]);
+        setPendingQueue([]);
       }
     } catch (err) {
       setSyncError(err instanceof Error ? err.message : 'Failed to load innings state.');
+    } finally {
+      setInningsLoading(false);
     }
   }, []);
 
@@ -200,8 +232,11 @@ export const ScoringConsolePage: React.FC = () => {
   useEffect(() => {
     if (selectedMatch) {
       reloadRemoteInnings(selectedMatch);
+    } else if (isConfigured) {
+      setActiveInnings(null);
+      setInningsCount(0);
     }
-  }, [selectedMatch, reloadRemoteInnings]);
+  }, [selectedMatch, reloadRemoteInnings, isConfigured]);
 
   const { connectionState: realtimeState } = useMatchRealtime({
     matchId: isRemoteMode ? selectedMatch?.id : null,
@@ -464,6 +499,101 @@ export const ScoringConsolePage: React.FC = () => {
   const nonStrikerStats = totals.batters[nonStrikerId];
   const bowlerStats = totals.bowlers[bowlerId];
 
+  const selectedMatchIsOwned = Boolean(
+    selectedMatch && user && isMatchOwnedByUser(selectedMatch, user.id)
+  );
+
+  const handleStartFirstInnings = async () => {
+    if (!selectedMatch || !selectedMatchIsOwned) return;
+    setStartingInnings(true);
+    setSyncError(null);
+    try {
+      const battingTeamId =
+        battingFirstChoice === 'team_a' ? selectedMatch.team_a_id : selectedMatch.team_b_id;
+      const bowlingTeamId =
+        battingFirstChoice === 'team_a' ? selectedMatch.team_b_id : selectedMatch.team_a_id;
+      await createInningsForMatch({
+        matchId: selectedMatch.id,
+        inningsNumber: 1,
+        battingTeamId,
+        bowlingTeamId,
+      });
+      await reloadRemoteInnings(selectedMatch);
+    } catch (err) {
+      setSyncError(err instanceof Error ? err.message : 'Unable to start 1st innings.');
+    } finally {
+      setStartingInnings(false);
+    }
+  };
+
+  const handleStartSecondInnings = async () => {
+    if (!selectedMatch || !selectedMatchIsOwned || !activeInnings) return;
+    setStartingInnings(true);
+    setSyncError(null);
+    try {
+      await createInningsForMatch({
+        matchId: selectedMatch.id,
+        inningsNumber: 2,
+        battingTeamId: activeInnings.bowling_team_id,
+        bowlingTeamId: activeInnings.batting_team_id,
+        targetRuns: totals.totalRuns + 1,
+      });
+      await reloadRemoteInnings(selectedMatch);
+    } catch (err) {
+      setSyncError(err instanceof Error ? err.message : 'Unable to start 2nd innings.');
+    } finally {
+      setStartingInnings(false);
+    }
+  };
+
+  if (isConfigured && user && loadingMatches) {
+    return (
+      <div className="space-y-4">
+        <h1 className="font-display text-3xl sm:text-4xl font-bold text-white">
+          {t.scorerConsoleTitle}
+        </h1>
+        <Card>
+          <p className="text-sm text-[#94A3B8]">Loading your owned and assigned matches...</p>
+        </Card>
+      </div>
+    );
+  }
+
+  if (isConfigured && user && !loadingMatches && matches.length === 0) {
+    return (
+      <div className="space-y-4 max-w-2xl">
+        <h1 className="font-display text-3xl sm:text-4xl font-bold text-white">
+          {t.scorerConsoleTitle}
+        </h1>
+        <Card className="space-y-4">
+          <h2 className="text-lg font-semibold text-white">No Owned or Assigned Matches Yet</h2>
+          <p className="text-sm text-[#94A3B8] leading-relaxed">
+            You can score any match you create yourself, or any match where the Match Owner has invited and approved you as a Scorer or Assistant Scorer.
+          </p>
+          {syncError && (
+            <p role="alert" className="text-xs text-[#FCA5A5] bg-[#7F1D1D]/40 border border-[#EF4444]/40 rounded-xl p-3">
+              {syncError}
+            </p>
+          )}
+          <div className="flex flex-wrap gap-3">
+            <Link
+              to="/admin"
+              className="inline-flex items-center justify-center min-h-[44px] px-5 rounded-xl bg-[#15803D] hover:bg-[#166534] text-sm font-semibold text-white whitespace-nowrap"
+            >
+              Create Match in Match Hub
+            </Link>
+            <Link
+              to="/profile"
+              className="inline-flex items-center justify-center min-h-[44px] px-5 rounded-xl bg-[#172542] hover:bg-[#1E3259] border border-white/10 text-sm font-medium text-white whitespace-nowrap"
+            >
+              View Match History
+            </Link>
+          </div>
+        </Card>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-5">
       {/* Header & Authoritative Sync State */}
@@ -473,8 +603,10 @@ export const ScoringConsolePage: React.FC = () => {
             {t.scorerConsoleTitle}
           </h1>
           <p className="text-xs sm:text-sm text-[#94A3B8]">
-            {isRemoteMode && selectedMatch
-              ? `${selectedMatch.title} · Innings ${activeInnings?.innings_number}`
+            {isConfigured && selectedMatch
+              ? activeInnings
+                ? `${selectedMatch.title} · Innings ${activeInnings.innings_number}`
+                : `${selectedMatch.title} · Innings Not Started`
               : 'Local Scoring Engine Mode (Phase 3 Domain Engine)'}
           </p>
         </div>
@@ -497,6 +629,10 @@ export const ScoringConsolePage: React.FC = () => {
                 Confirmed on Server (v{activeInnings?.version}) · Realtime: {realtimeState}
               </span>
             )
+          ) : isConfigured ? (
+            <span className="text-[#94A3B8]">
+              {inningsLoading ? 'Loading innings...' : 'Waiting for innings initialization'}
+            </span>
           ) : (
             <span className="text-[#94A3B8]">
               Engine Ready · Connect Supabase for server persistence
@@ -505,11 +641,11 @@ export const ScoringConsolePage: React.FC = () => {
         </div>
       </div>
 
-      {/* Assigned Match Selector when Supabase is configured */}
+      {/* Authorized Match Selector when Supabase is configured */}
       {isConfigured && matches.length > 0 && (
         <Card className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 py-3">
           <label htmlFor="assigned-match-select" className="text-xs font-medium text-[#CBD5E1]">
-            Assigned Match
+            Authorized Match ({matches.length})
           </label>
           <select
             id="assigned-match-select"
@@ -517,16 +653,103 @@ export const ScoringConsolePage: React.FC = () => {
             onChange={(e) => setSelectedMatchId(e.target.value)}
             className="min-h-[44px] rounded-xl bg-[#0B1324] border border-white/15 px-3 text-sm text-white"
           >
-            {matches.map((m) => (
-              <option key={m.id} value={m.id}>
-                {m.title} ({m.overs_limit} ov)
-              </option>
-            ))}
+            {matches.map((m) => {
+              const participation = matchRoles[m.id];
+              const roleTag =
+                participation === 'owner'
+                  ? 'Owner'
+                  : participation === 'assistant_scorer'
+                  ? 'Assistant Scorer'
+                  : 'Scorer';
+              return (
+                <option key={m.id} value={m.id}>
+                  {m.title} ({m.overs_limit} ov · {roleTag})
+                </option>
+              );
+            })}
           </select>
         </Card>
       )}
 
-      {totals.isFreeHitNext && (
+      {/* Uninitialized innings card for remote mode */}
+      {isConfigured && selectedMatch && !inningsLoading && !activeInnings && (
+        <Card className="space-y-4">
+          <h2 className="text-base sm:text-lg font-semibold text-white">
+            Start 1st Innings for {selectedMatch.title}
+          </h2>
+          {selectedMatchIsOwned ? (
+            <div className="space-y-4">
+              <p className="text-xs sm:text-sm text-[#94A3B8]">
+                Select the team batting first to initialize the 1st innings on Supabase and unlock live scoring.
+              </p>
+              <div className="flex flex-col sm:flex-row sm:items-end gap-3">
+                <div className="flex-1">
+                  <label htmlFor="batting-first-select" className="block text-xs text-[#94A3B8] mb-1">
+                    Batting First
+                  </label>
+                  <select
+                    id="batting-first-select"
+                    value={battingFirstChoice}
+                    onChange={(e) =>
+                      setBattingFirstChoice(e.target.value === 'team_b' ? 'team_b' : 'team_a')
+                    }
+                    className="w-full min-h-[44px] rounded-xl bg-[#0B1324] border border-white/15 px-3 text-sm text-white"
+                  >
+                    <option value="team_a">
+                      {selectedMatch.team_a?.name ?? 'Team A'}
+                    </option>
+                    <option value="team_b">
+                      {selectedMatch.team_b?.name ?? 'Team B'}
+                    </option>
+                  </select>
+                </div>
+                <Button
+                  variant="primary"
+                  size="md"
+                  onClick={handleStartFirstInnings}
+                  disabled={startingInnings}
+                >
+                  <Play className="w-4 h-4" aria-hidden="true" />
+                  <span>{startingInnings ? 'Starting...' : 'Start 1st Innings'}</span>
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <p className="text-xs sm:text-sm text-[#CBD5E1]">
+              This match does not have an active innings yet. Ask the Match Owner to initialize the 1st innings before live scoring begins.
+            </p>
+          )}
+        </Card>
+      )}
+
+      {/* Prompt Match Owner to start 2nd innings once 1st innings completes */}
+      {isRemoteMode &&
+        activeInnings?.innings_number === 1 &&
+        totals.isCompleted &&
+        inningsCount < 2 &&
+        selectedMatchIsOwned && (
+          <Card className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-[#22C55E]/40">
+            <div className="space-y-1">
+              <p className="text-sm font-semibold text-white">
+                1st Innings Completed ({totals.totalRuns}/{totals.wickets})
+              </p>
+              <p className="text-xs text-[#94A3B8]">
+                Target for 2nd innings: {totals.totalRuns + 1} runs.
+              </p>
+            </div>
+            <Button
+              variant="primary"
+              size="md"
+              onClick={handleStartSecondInnings}
+              disabled={startingInnings}
+            >
+              <Play className="w-4 h-4" aria-hidden="true" />
+              <span>{startingInnings ? 'Starting...' : 'Start 2nd Innings'}</span>
+            </Button>
+          </Card>
+        )}
+
+      {totals.isFreeHitNext && (!isConfigured || Boolean(activeInnings)) && (
         <div
           role="status"
           className="rounded-2xl bg-[#14532D]/50 border border-[#22C55E]/50 px-4 py-3 flex items-center gap-2.5 text-sm font-semibold text-[#86EFAC]"
@@ -536,7 +759,7 @@ export const ScoringConsolePage: React.FC = () => {
         </div>
       )}
 
-      {needsBowlerChange && (
+      {needsBowlerChange && (!isConfigured || Boolean(activeInnings)) && (
         <div
           role="alert"
           className="rounded-2xl bg-[#78350F]/40 border border-[#F59E0B]/40 px-4 py-3 flex items-center gap-2.5 text-sm text-[#FDE68A]"
@@ -558,6 +781,8 @@ export const ScoringConsolePage: React.FC = () => {
           <span>{validationError ?? syncError}</span>
         </div>
       )}
+
+      {(!isConfigured || Boolean(activeInnings)) && (
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Live Computed Totals & Active Players */}
@@ -1049,6 +1274,7 @@ export const ScoringConsolePage: React.FC = () => {
           </Card>
         </div>
       </div>
+      )}
     </div>
   );
 };

@@ -4,7 +4,7 @@ import type { UserRole } from '../types/database';
 
 export const CreateInvitationInputSchema = z.object({
   matchId: z.string().uuid('Select a valid match'),
-  invitedRole: z.enum(['scorer', 'assistant_scorer', 'admin']),
+  invitedRole: z.enum(['scorer', 'assistant_scorer']),
   maxUses: z.number().int().min(1).max(50),
   expiresInHours: z.number().int().min(1).max(168),
   requiresAdminApproval: z.boolean(),

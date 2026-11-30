@@ -128,9 +128,18 @@ export function extractYouTubeVideoId(input: string): string | null {
   return null;
 }
 
+const SECRET_INGEST_HOSTS = [
+  'live-api-s.facebook.com',
+  'live-api.facebook.com',
+  'rtmp-api.facebook.com',
+  'a.rtmp.youtube.com',
+  'b.rtmp.youtube.com',
+];
+
 /**
  * Validates public watch URLs and explicitly blocks private RTMP/RTMPS ingest
- * URLs or non-HTTP(S) schemes from ever being saved into public tables.
+ * URLs, known RTMPS ingest hosts, stream key parameters, or non-HTTP(S) schemes
+ * from ever being saved into public tables.
  */
 export function sanitizePublicWatchUrl(input: string | null | undefined): string | null {
   const trimmed = (input ?? '').trim();
@@ -152,6 +161,24 @@ export function sanitizePublicWatchUrl(input: string | null | undefined): string
 
   if (parsed.protocol !== 'https:') {
     throw new Error('Watch URLs must use https://.');
+  }
+
+  const host = parsed.hostname.toLowerCase();
+  if (SECRET_INGEST_HOSTS.some((ingestHost) => host === ingestHost || host.endsWith(`.${ingestHost}`))) {
+    throw new Error(
+      'Do not enter private RTMP/RTMPS ingest URLs or stream keys here. Only public watch links are allowed.'
+    );
+  }
+
+  if (
+    parsed.searchParams.has('s_sw') ||
+    parsed.searchParams.has('s_vt') ||
+    parsed.searchParams.has('stream_key') ||
+    /\/rtmp\//i.test(parsed.pathname)
+  ) {
+    throw new Error(
+      'Do not paste stream keys or RTMPS parameters into LocalKhela. Paste only the public viewer watch URL.'
+    );
   }
 
   return parsed.toString();
@@ -182,6 +209,16 @@ export const StreamSessionInputSchema = z.object({
   matchId: z.string().uuid('Select a valid match'),
   youtubeInput: z.string().trim().optional().default(''),
   facebookLiveUrl: z.string().trim().optional().default(''),
+  facebookPageName: z
+    .string()
+    .trim()
+    .max(120, 'Facebook Page name must be 120 characters or less')
+    .refine(
+      (val) => !/rtmps?:\/\//i.test(val) && !/stream_key/i.test(val),
+      'Do not enter RTMP/RTMPS URLs or stream keys in Facebook Page Name.'
+    )
+    .optional()
+    .default(''),
   status: StreamStatusSchema,
   selectedQualityProfile: QualityProfileSchema,
   broadcastNotes: z.string().trim().max(500).optional().default(''),
@@ -191,6 +228,39 @@ export const StreamSessionInputSchema = z.object({
 
 export type StreamSessionFormInput = z.infer<typeof StreamSessionInputSchema>;
 
+export interface DualRtmpsGuideStep {
+  step: number;
+  title: string;
+  detail: string;
+}
+
+export const DUAL_RTMPS_ENCODER_GUIDE: DualRtmpsGuideStep[] = [
+  {
+    step: 1,
+    title: 'Prepare Your Own Channels (No Central Page)',
+    detail:
+      'Open YouTube Studio on your own YouTube account and Facebook Live Producer on your own Facebook Page. LocalKhela never owns a central broadcast Page or relays your video.',
+  },
+  {
+    step: 2,
+    title: 'Configure Private RTMPS Keys Only in Your Mobile Encoder',
+    detail:
+      'Copy the RTMPS Server URL and Stream Key from YouTube Studio and from your own Facebook Page directly into a dual-output mobile encoder app (such as PRISM Live Studio, Larix Broadcaster, or Streamlabs Mobile). Never paste stream keys into LocalKhela.',
+  },
+  {
+    step: 3,
+    title: 'Select Bitrate Profile (480p / 720p / 1080p) & Start Simultaneous Push',
+    detail:
+      'Match your encoder resolution and CBR bitrate to your ground upload speed (for example, 720p dual push requires ~7.5–11.5 Mbps sustained upload), add the /overlay/:matchId browser source if supported, then go live to both destinations from the encoder.',
+  },
+  {
+    step: 4,
+    title: 'Publish Only Public Watch Links Here',
+    detail:
+      'Paste only your public YouTube Live watch link, your Facebook Page name, and your public Facebook Live post/video URL below so spectators on LocalKhela can watch and follow live scores.',
+  },
+];
+
 export const SINGLE_PHONE_CHECKLIST = [
   'Requires an Android encoder app that supports background/picture-in-picture RTMPS streaming while switching to LocalKhela, OR a dedicated camera phone.',
   'Heavy thermal throttling risk on budget Android phones during simultaneous camera encoding + scoring in direct sunlight.',
@@ -198,7 +268,7 @@ export const SINGLE_PHONE_CHECKLIST = [
 ];
 
 export const MULTI_PHONE_CHECKLIST = [
-  'Phone 1 (Camera / Encoder): Mounted on tripod running your external Android encoder app pushing direct RTMPS to YouTube Live and/or Facebook Page.',
+  'Phone 1 (Camera / Encoder): Mounted on tripod running your external Android encoder app pushing direct RTMPS to your YouTube channel and/or your own Facebook Page.',
   'Phone 2 (Scorer): Runs LocalKhela /scorer PWA to commit ball-by-ball deliveries with instant Realtime sync.',
   'Verify upload speed at the ground (need ~35% headroom above combined destination bitrates) and confirm dual-RTMPS support inside your chosen encoder app.',
 ];

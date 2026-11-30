@@ -103,9 +103,7 @@ export default function App() {
                       <Route
                         path="/scorer"
                         element={
-                          <RequireAuth
-                            allowedRoles={['owner', 'admin', 'scorer', 'assistant_scorer']}
-                          >
+                          <RequireAuth>
                             <ScoringConsolePage />
                           </RequireAuth>
                         }
@@ -113,7 +111,15 @@ export default function App() {
                       <Route
                         path="/admin"
                         element={
-                          <RequireAuth allowedRoles={['owner', 'admin']}>
+                          <RequireAuth>
+                            <AdminDashboardPage />
+                          </RequireAuth>
+                        }
+                      />
+                      <Route
+                        path="/my-matches"
+                        element={
+                          <RequireAuth>
                             <AdminDashboardPage />
                           </RequireAuth>
                         }

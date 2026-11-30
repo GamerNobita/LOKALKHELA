@@ -179,7 +179,7 @@ export const HomePage: React.FC = () => {
               to="/admin"
               className="inline-flex items-center gap-1 text-sm font-semibold text-[#22C55E] hover:underline"
             >
-              <span>Create first match in Admin Dashboard</span>
+              <span>Create first match in Match Hub</span>
               <ArrowRight className="w-4 h-4" aria-hidden="true" />
             </Link>
           </Card>

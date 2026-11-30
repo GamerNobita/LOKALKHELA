@@ -215,7 +215,7 @@ export const PHONE_ONLY_DEPLOYMENT_STEPS: DeploymentStep[] = [
     instructions: [
       'Test ground upload bandwidth before toss (minimum 3.5+ Mbps for single 720p, 10+ Mbps for dual YouTube + Facebook 720p).',
       'Enter YouTube/Facebook RTMPS keys ONLY inside your Android encoder app — never in LocalKhela.',
-      'Paste https://<your-site>.pages.dev/overlay/<match-uuid> as a web overlay source (or ?bg=chroma if alpha transparency is unsupported), and set the public YouTube Live watch URL in Admin Dashboard.',
+      'Paste https://<your-site>.pages.dev/overlay/<match-uuid> as a web overlay source (or ?bg=chroma if alpha transparency is unsupported), and set your public YouTube Live & Facebook Page watch URLs in Match Hub.',
     ],
   },
 ];

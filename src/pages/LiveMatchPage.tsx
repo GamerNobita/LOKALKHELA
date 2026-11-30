@@ -223,6 +223,10 @@ export const LiveMatchPage: React.FC = () => {
             youtubeVideoId={streamBundle.session?.youtube_video_id}
             youtubeWatchUrl={streamBundle.session?.youtube_watch_url}
             facebookLiveUrl={streamBundle.session?.facebook_live_url}
+            facebookPageName={
+              streamBundle.destinations.find((d) => d.platform === 'facebook')
+                ?.facebook_page_name ?? null
+            }
             status={streamBundle.session?.status ?? 'planned'}
             qualityProfile={streamBundle.session?.selected_quality_profile ?? '720p'}
             broadcastNotes={streamBundle.session?.broadcast_notes}
@@ -711,18 +715,21 @@ export const LiveMatchPage: React.FC = () => {
           </Card>
         )}
 
-        {activeTab === 'broadcast' && (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-            <Card className="space-y-3">
-              <div className="flex items-center gap-2 text-white">
-                <Tv className="w-5 h-5 text-[#22C55E]" aria-hidden="true" />
-                <h2 className="text-sm font-semibold">Direct External Broadcast Status</h2>
-              </div>
-              <p className="text-xs sm:text-sm text-[#94A3B8] leading-relaxed">
-                Profile: {streamBundle.session?.selected_quality_profile ?? '720p'} · Status:{' '}
-                {(streamBundle.session?.status ?? 'planned').toUpperCase()}. External Android encoders stream directly to YouTube Live and Facebook via RTMPS without passing video through LocalKhela servers.
-              </p>
-            </Card>
+        {activeTab === 'broadcast' && (() => {
+          const fbDest = streamBundle.destinations.find((d) => d.platform === 'facebook');
+          return (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+              <Card className="space-y-3">
+                <div className="flex items-center gap-2 text-white">
+                  <Tv className="w-5 h-5 text-[#22C55E]" aria-hidden="true" />
+                  <h2 className="text-sm font-semibold">Direct External Broadcast Status</h2>
+                </div>
+                <p className="text-xs sm:text-sm text-[#94A3B8] leading-relaxed">
+                  Profile: {streamBundle.session?.selected_quality_profile ?? '720p'} · Status:{' '}
+                  {(streamBundle.session?.status ?? 'planned').toUpperCase()}
+                  {fbDest?.facebook_page_name ? ` · Facebook Page: ${fbDest.facebook_page_name}` : ''}. The Match Owner&apos;s external mobile encoder pushes direct RTMPS to their own YouTube channel and/or own Facebook Page without LocalKhela relaying video.
+                </p>
+              </Card>
             <Card className="space-y-3">
               <div className="flex items-center gap-2 text-white">
                 <Layers className="w-5 h-5 text-[#22C55E]" aria-hidden="true" />
@@ -745,9 +752,10 @@ export const LiveMatchPage: React.FC = () => {
                   Chroma Green Overlay
                 </Link>
               </div>
-            </Card>
-          </div>
-        )}
+              </Card>
+            </div>
+          );
+        })()}
       </div>
     );
   }
@@ -796,7 +804,7 @@ export const LiveMatchPage: React.FC = () => {
             facebookLiveUrl={null}
             status={match.status === 'live' ? 'waiting' : match.status === 'completed' ? 'ended' : 'planned'}
             qualityProfile="720p"
-            broadcastNotes="Sample fixture mode — configure a real YouTube Live video ID in Admin Dashboard once Supabase is connected."
+            broadcastNotes="Sample fixture mode — configure a real YouTube Live video ID and your own Facebook Page watch link in Match Hub once Supabase is connected."
           />
 
           <div className="rounded-xl bg-[#111C33] border border-white/10 p-3 space-y-2.5">
