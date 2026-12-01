@@ -5,7 +5,6 @@ import {
   Users,
   UserPlus,
   Radio,
-  CheckSquare,
   Gauge,
   Copy,
   Check,
@@ -15,6 +14,7 @@ import {
   AlertTriangle,
   Play,
   ClipboardList,
+  Lock,
 } from 'lucide-react';
 import { SAMPLE_MATCHES, SAMPLE_TEAMS, SAMPLE_TOURNAMENTS } from '../data/sampleMatches';
 import { useLanguage } from '../i18n/LanguageContext';
@@ -24,20 +24,26 @@ import {
   type UserMatchHistoryEntry,
 } from '../lib/matchPermissions';
 import {
+  canEditMatchRules,
+  IMPACT_SUB_LIMIT_OPTIONS,
+  parseMatchRulesConfig,
+} from '../lib/impactPlayer';
+import { sanitizeOptionalHttpUrl } from '../lib/teamValidation';
+import {
   adminRevokeMatchMember,
   adminSetUserRole,
-  createMatch,
-  createPlayer,
-  createTeam,
   fetchAllProfilesForAdmin,
   fetchMyMatchHistory,
   fetchMyOwnedMatches,
   fetchScoreEventsForOwnedMatches,
-  fetchTeams,
   fetchTournaments,
   updateMatchOwnerSettings,
   type ScoreEventAuditRow,
 } from '../services/api';
+import {
+  fetchTeamsWithPlayers,
+  type TeamWithRoster,
+} from '../services/teamService';
 import {
   createInningsForMatch,
   fetchInningsForMatch,
@@ -56,17 +62,7 @@ import {
 import {
   fetchMatchStreamBundle,
   saveMatchOverlayConfig,
-  saveMatchStreamSession,
 } from '../services/streamService';
-import {
-  calculateRequiredUploadMbps,
-  DUAL_RTMPS_ENCODER_GUIDE,
-  MULTI_PHONE_CHECKLIST,
-  SINGLE_PHONE_CHECKLIST,
-  STREAM_QUALITY_PROFILES,
-  type QualityProfileId,
-  type StreamStatus,
-} from '../lib/streaming';
 import {
   buildOverlayUrl,
   DEFAULT_OVERLAY_CONFIG,
@@ -76,6 +72,7 @@ import {
   type OverlayConfig,
   type OverlayFontScale,
   type OverlayLayout,
+  type OverlayScreenMode,
   type OverlayTheme,
 } from '../lib/overlay';
 import {
@@ -85,6 +82,9 @@ import {
   verifyProductionEnvChecklist,
 } from '../lib/freeTierGuardrails';
 import { BroadcastScoreOverlay } from '../components/stream/BroadcastScoreOverlay';
+import { BroadcastStudioPanel } from '../components/stream/BroadcastStudioPanel';
+import { TeamManagerPanel } from '../components/cricket/TeamManagerPanel';
+import { MatchSetupWizard } from '../components/cricket/MatchSetupWizard';
 import type {
   MatchRow,
   Profile,
@@ -99,6 +99,7 @@ import { SampleNotice } from '../components/ui/SampleNotice';
 
 type AdminTab =
   | 'overview'
+  | 'teams'
   | 'match-setup'
   | 'invitations'
   | 'users'
@@ -116,24 +117,9 @@ export const AdminDashboardPage: React.FC = () => {
   const [activeTab, setActiveTab] = useState<AdminTab>(() =>
     requestedMatchId ? 'match-setup' : 'overview'
   );
-  const [oversDraft, setOversDraft] = useState('10');
-  const [playersDraft, setPlayersDraft] = useState('11');
-  const [venueDraft, setVenueDraft] = useState('Dharmasagar Outer Ground');
-  const [matchTitleDraft, setMatchTitleDraft] = useState('Neighborhood T10 Fixture');
-  const [formatLabelDraft, setFormatLabelDraft] = useState('T10');
-  const [scheduledAtDraft, setScheduledAtDraft] = useState(() =>
-    new Date(Date.now() + 3600_000).toISOString().slice(0, 16)
-  );
   const [dbTeams, setDbTeams] = useState<TeamRow[]>([]);
+  const [dbTeamsWithRoster, setDbTeamsWithRoster] = useState<TeamWithRoster[]>([]);
   const [dbTournaments, setDbTournaments] = useState<TournamentRow[]>([]);
-  const [teamAIdDraft, setTeamAIdDraft] = useState('');
-  const [teamBIdDraft, setTeamBIdDraft] = useState('');
-  const [tournamentIdDraft, setTournamentIdDraft] = useState('');
-  const [newTeamName, setNewTeamName] = useState('');
-  const [newTeamShort, setNewTeamShort] = useState('');
-  const [newTeamCity, setNewTeamCity] = useState('');
-  const [newPlayerName, setNewPlayerName] = useState('');
-  const [newPlayerTeamId, setNewPlayerTeamId] = useState('');
   const [auditEvents, setAuditEvents] = useState<ScoreEventAuditRow[]>([]);
   const [setupErrorMsg, setSetupErrorMsg] = useState<string | null>(null);
   const [draftNotice, setDraftNotice] = useState<string | null>(null);
@@ -148,6 +134,10 @@ export const AdminDashboardPage: React.FC = () => {
   const [managedStatus, setManagedStatus] = useState<MatchRow['status']>('scheduled');
   const [managedTossWinnerId, setManagedTossWinnerId] = useState<string>('');
   const [managedTossDecision, setManagedTossDecision] = useState<'bat' | 'bowl' | ''>('');
+  const [managedOversLimit, setManagedOversLimit] = useState<number>(20);
+  const [managedImpactEnabled, setManagedImpactEnabled] = useState<boolean>(true);
+  const [managedMaxImpactSubs, setManagedMaxImpactSubs] = useState<number>(1);
+  const [managedPowerplayOvers, setManagedPowerplayOvers] = useState<number>(6);
   const [managedInnings, setManagedInnings] = useState<InningsDbRow[]>([]);
   const [managedBattingFirst, setManagedBattingFirst] = useState<'team_a' | 'team_b'>('team_a');
   const [managedTargetRuns, setManagedTargetRuns] = useState<string>('');
@@ -165,19 +155,8 @@ export const AdminDashboardPage: React.FC = () => {
   const [matchMembers, setMatchMembers] = useState<MatchMemberWithProfile[]>([]);
   const [inviteStatusMsg, setInviteStatusMsg] = useState<string | null>(null);
 
-  // Stream session state
+  // Stream studio selected match state
   const [streamMatchId, setStreamMatchId] = useState<string>(requestedMatchId);
-  const [streamYoutubeInput, setStreamYoutubeInput] = useState<string>('');
-  const [streamFacebookUrl, setStreamFacebookUrl] = useState<string>('');
-  const [streamFacebookPageName, setStreamFacebookPageName] = useState<string>('');
-  const [streamStatus, setStreamStatus] = useState<StreamStatus>('planned');
-  const [streamProfile, setStreamProfile] = useState<QualityProfileId>('720p');
-  const [enableYtDest, setEnableYtDest] = useState<boolean>(true);
-  const [enableFbDest, setEnableFbDest] = useState<boolean>(false);
-  const [streamNotes, setStreamNotes] = useState<string>('');
-  const [streamSaveMsg, setStreamSaveMsg] = useState<string | null>(null);
-  const [streamErrorMsg, setStreamErrorMsg] = useState<string | null>(null);
-  const [streamSaving, setStreamSaving] = useState<boolean>(false);
 
   // Overlay config state
   const [overlayMatchId, setOverlayMatchId] = useState<string>(requestedMatchId);
@@ -187,6 +166,16 @@ export const AdminDashboardPage: React.FC = () => {
   );
   const [overlayTheme, setOverlayTheme] = useState<OverlayTheme>(DEFAULT_OVERLAY_CONFIG.theme);
   const [overlayBg, setOverlayBg] = useState<OverlayBg>(DEFAULT_OVERLAY_CONFIG.bg);
+  const [overlayScreenMode, setOverlayScreenMode] = useState<OverlayScreenMode>(
+    DEFAULT_OVERLAY_CONFIG.screenMode ?? 'live'
+  );
+  const [overlayShowTicker, setOverlayShowTicker] = useState<boolean>(
+    DEFAULT_OVERLAY_CONFIG.showTicker ?? true
+  );
+  const [overlayTickerText, setOverlayTickerText] = useState<string>('');
+  const [overlaySponsorName, setOverlaySponsorName] = useState<string>('');
+  const [overlaySponsorLogoUrl, setOverlaySponsorLogoUrl] = useState<string>('');
+  const [overlayPromoBannerText, setOverlayPromoBannerText] = useState<string>('');
   const [overlaySaveMsg, setOverlaySaveMsg] = useState<string | null>(null);
   const [overlayErrorMsg, setOverlayErrorMsg] = useState<string | null>(null);
   const [overlaySaving, setOverlaySaving] = useState<boolean>(false);
@@ -297,18 +286,16 @@ export const AdminDashboardPage: React.FC = () => {
         .catch((err: Error) => setRoleStatusMsg(err.message))
         .finally(() => setProfilesLoading(false));
     }
-    if ((activeTab === 'overview' || activeTab === 'match-setup') && isConfigured && user) {
-      Promise.all([fetchTeams(), fetchTournaments(), loadOwnedMatchesAndHistory()])
-        .then(async ([teams, tournaments, ownedRows]) => {
-          setDbTeams(teams);
+    if (
+      (activeTab === 'overview' || activeTab === 'teams' || activeTab === 'match-setup') &&
+      isConfigured &&
+      user
+    ) {
+      Promise.all([fetchTeamsWithPlayers(), fetchTournaments(), loadOwnedMatchesAndHistory()])
+        .then(async ([teamsWithRoster, tournaments, ownedRows]) => {
+          setDbTeamsWithRoster(teamsWithRoster);
+          setDbTeams(teamsWithRoster);
           setDbTournaments(tournaments);
-          if (teams.length >= 2 && !teamAIdDraft && !teamBIdDraft) {
-            setTeamAIdDraft(teams[0].id);
-            setTeamBIdDraft(teams[1].id);
-          }
-          if (teams.length >= 1 && !newPlayerTeamId) {
-            setNewPlayerTeamId(teams[0].id);
-          }
           const events = await fetchScoreEventsForOwnedMatches(
             ownedRows.map((m) => m.id),
             15
@@ -324,7 +311,6 @@ export const AdminDashboardPage: React.FC = () => {
     ) {
       loadOwnedMatchesAndHistory().catch((err: Error) => {
         setInviteStatusMsg(err.message);
-        setStreamErrorMsg(err.message);
         setOverlayErrorMsg(err.message);
       });
     }
@@ -333,18 +319,20 @@ export const AdminDashboardPage: React.FC = () => {
     isConfigured,
     user,
     isPlatformAdmin,
-    teamAIdDraft,
-    teamBIdDraft,
-    newPlayerTeamId,
     loadOwnedMatchesAndHistory,
   ]);
 
   useEffect(() => {
     const selected = dbMatches.find((m) => m.id === managedMatchId);
     if (selected) {
+      const parsedRules = parseMatchRulesConfig(selected.rules_config);
       setManagedStatus(selected.status);
       setManagedTossWinnerId(selected.toss_winner_team_id ?? '');
       setManagedTossDecision(selected.toss_decision ?? '');
+      setManagedOversLimit(selected.overs_limit);
+      setManagedImpactEnabled(parsedRules.impactPlayerEnabled);
+      setManagedMaxImpactSubs(parsedRules.maxImpactSubsPerTeam);
+      setManagedPowerplayOvers(parsedRules.powerplayOvers);
       loadManagedMatchInnings(selected.id);
     } else {
       setManagedInnings([]);
@@ -358,44 +346,6 @@ export const AdminDashboardPage: React.FC = () => {
   }, [activeTab, inviteMatchId, loadInviteContext]);
 
   useEffect(() => {
-    if (activeTab !== 'streaming' || !isConfigured || !streamMatchId) return;
-    let active = true;
-    fetchMatchStreamBundle(streamMatchId)
-      .then((bundle) => {
-        if (!active) return;
-        if (bundle.session) {
-          setStreamYoutubeInput(
-            bundle.session.youtube_watch_url ?? bundle.session.youtube_video_id ?? ''
-          );
-          setStreamFacebookUrl(bundle.session.facebook_live_url ?? '');
-          const fbDest = bundle.destinations.find((d) => d.platform === 'facebook');
-          const ytDest = bundle.destinations.find((d) => d.platform === 'youtube');
-          setStreamFacebookPageName(fbDest?.facebook_page_name ?? '');
-          setStreamStatus(bundle.session.status);
-          setStreamProfile(bundle.session.selected_quality_profile);
-          setStreamNotes(bundle.session.broadcast_notes ?? '');
-          setEnableYtDest(ytDest ? ytDest.is_enabled : Boolean(bundle.session.youtube_video_id));
-          setEnableFbDest(fbDest ? fbDest.is_enabled : Boolean(bundle.session.facebook_live_url));
-        } else {
-          setStreamYoutubeInput('');
-          setStreamFacebookUrl('');
-          setStreamFacebookPageName('');
-          setStreamStatus('planned');
-          setStreamProfile('720p');
-          setStreamNotes('');
-          setEnableYtDest(true);
-          setEnableFbDest(false);
-        }
-      })
-      .catch((err: Error) => {
-        if (active) setStreamErrorMsg(err.message);
-      });
-    return () => {
-      active = false;
-    };
-  }, [activeTab, isConfigured, streamMatchId]);
-
-  useEffect(() => {
     if (activeTab !== 'overlay' || !isConfigured || !overlayMatchId) return;
     let active = true;
     fetchMatchStreamBundle(overlayMatchId)
@@ -406,6 +356,12 @@ export const AdminDashboardPage: React.FC = () => {
         setOverlayFontScale(parsed.fontScale);
         setOverlayTheme(parsed.theme);
         setOverlayBg(parsed.bg);
+        setOverlayScreenMode(parsed.screenMode ?? 'live');
+        setOverlayShowTicker(parsed.showTicker ?? true);
+        setOverlayTickerText(parsed.tickerText ?? '');
+        setOverlaySponsorName(parsed.sponsorName ?? '');
+        setOverlaySponsorLogoUrl(parsed.sponsorLogoUrl ?? '');
+        setOverlayPromoBannerText(parsed.promoBannerText ?? '');
       })
       .catch((err: Error) => {
         if (active) setOverlayErrorMsg(err.message);
@@ -454,54 +410,31 @@ export const AdminDashboardPage: React.FC = () => {
     }
   };
 
-  const handlePreviewSave = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setDraftNotice(null);
-    setSetupErrorMsg(null);
-
-    if (!isConfigured) {
-      setDraftNotice(
-        `Offline configuration check passed (${matchTitleDraft}: ${oversDraft} overs, ${playersDraft} players/side at ${venueDraft}). Connect Supabase to save permanently.`
-      );
-      return;
-    }
-
-    try {
-      const created = await createMatch({
-        tournament_id: tournamentIdDraft || null,
-        title: matchTitleDraft,
-        format_label: formatLabelDraft,
-        overs_limit: Number(oversDraft),
-        players_per_side: Number(playersDraft),
-        team_a_id: teamAIdDraft,
-        team_b_id: teamBIdDraft,
-        venue: venueDraft,
-        scheduled_at: new Date(scheduledAtDraft).toISOString(),
-        is_public: true,
-      });
-      setDraftNotice(`Match "${created.title}" created. You are the Match Owner.`);
-      const refreshed = await loadOwnedMatchesAndHistory(created.id);
-      const events = await fetchScoreEventsForOwnedMatches(
-        refreshed.map((m) => m.id),
-        15
-      );
-      setAuditEvents(events);
-    } catch (err) {
-      setSetupErrorMsg(err instanceof Error ? err.message : 'Unable to create match.');
-    }
-  };
-
   const handleUpdateManagedMatch = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!managedMatchId) return;
+    const selected = dbMatches.find((m) => m.id === managedMatchId);
+    const rulesEditable = canEditMatchRules(selected, managedInnings.length);
     setManagedSaving(true);
     setSetupErrorMsg(null);
     setDraftNotice(null);
     try {
+      const baseRules = parseMatchRulesConfig(selected?.rules_config);
       const updated = await updateMatchOwnerSettings(managedMatchId, {
         status: managedStatus,
         toss_winner_team_id: managedTossWinnerId || null,
         toss_decision: managedTossDecision || null,
+        ...(rulesEditable
+          ? {
+              overs_limit: managedOversLimit,
+              rules_config: {
+                ...baseRules,
+                impactPlayerEnabled: managedImpactEnabled,
+                maxImpactSubsPerTeam: managedMaxImpactSubs,
+                powerplayOvers: managedPowerplayOvers,
+              },
+            }
+          : {}),
       });
       await loadOwnedMatchesAndHistory(updated.id);
       setDraftNotice(`Updated match settings for "${updated.title}".`);
@@ -575,6 +508,7 @@ export const AdminDashboardPage: React.FC = () => {
           {(
             [
               { id: 'overview', label: 'Overview' },
+              { id: 'teams', label: t.teamsTabLabel },
               { id: 'match-setup', label: 'Match Setup' },
               { id: 'invitations', label: 'Invitations' },
               ...(isPlatformAdmin ? [{ id: 'users', label: 'Platform Users' } as const] : []),
@@ -739,11 +673,11 @@ export const AdminDashboardPage: React.FC = () => {
                   <Users className="w-5 h-5 text-[#22C55E]" aria-hidden="true" />
                   <h3 className="text-base font-semibold text-white">{t.manageTeamsAction}</h3>
                   <p className="text-xs text-[#94A3B8]">
-                    Add teams, register squad players, and inspect scoring correction audit events.
+                    Create teams, add standalone players without login accounts, edit &amp; transfer rosters.
                   </p>
                 </div>
-                <Button variant="secondary" size="sm" onClick={() => setActiveTab('match-setup')}>
-                  Teams &amp; Audit
+                <Button variant="secondary" size="sm" onClick={() => setActiveTab('teams')}>
+                  Manage Teams &amp; Players
                 </Button>
               </Card>
 
@@ -796,150 +730,44 @@ export const AdminDashboardPage: React.FC = () => {
         </div>
       )}
 
+      {activeTab === 'teams' && (
+        <TeamManagerPanel
+          isConfigured={isConfigured}
+          userId={user?.id}
+          isPlatformAdmin={isPlatformAdmin}
+          onTeamsUpdated={(list) => {
+            setDbTeams(list);
+          }}
+        />
+      )}
+
       {activeTab === 'match-setup' && (
         <div className="space-y-6">
-          <Card>
-            <form onSubmit={handlePreviewSave} className="space-y-5 max-w-2xl">
-              <div>
-                <h2 className="text-lg font-semibold text-white">
-                  Create Match (Configurable Overs &amp; Side Size)
-                </h2>
-                <p className="text-xs text-[#94A3B8] mt-0.5">
-                  Supports any configurable limited-overs format rather than hardcoding 20 overs.
-                </p>
-              </div>
+          <MatchSetupWizard
+            isConfigured={isConfigured}
+            initialTeams={dbTeamsWithRoster}
+            tournaments={dbTournaments}
+            onCancel={() => setActiveTab('overview')}
+            onMatchCreated={async (created) => {
+              const refreshed = await loadOwnedMatchesAndHistory(created.id);
+              const events = await fetchScoreEventsForOwnedMatches(
+                refreshed.map((m) => m.id),
+                15
+              );
+              setAuditEvents(events);
+            }}
+          />
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <Input
-                  id="match-title"
-                  label="Match Title"
-                  type="text"
-                  value={matchTitleDraft}
-                  onChange={(e) => setMatchTitleDraft(e.target.value)}
-                />
-                <Input
-                  id="format-label"
-                  label="Format Label (e.g. T10, T20)"
-                  type="text"
-                  value={formatLabelDraft}
-                  onChange={(e) => setFormatLabelDraft(e.target.value)}
-                />
-              </div>
-
-              {isConfigured && (
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <div>
-                    <label htmlFor="team-a-select" className="block text-xs text-[#94A3B8] mb-1">
-                      Team A
-                    </label>
-                    <select
-                      id="team-a-select"
-                      value={teamAIdDraft}
-                      onChange={(e) => setTeamAIdDraft(e.target.value)}
-                      className="w-full min-h-[44px] rounded-xl bg-[#0B1324] border border-white/15 px-3 text-xs text-white"
-                    >
-                      {dbTeams.map((tm) => (
-                        <option key={tm.id} value={tm.id}>
-                          {tm.name} ({tm.short_name})
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div>
-                    <label htmlFor="team-b-select" className="block text-xs text-[#94A3B8] mb-1">
-                      Team B
-                    </label>
-                    <select
-                      id="team-b-select"
-                      value={teamBIdDraft}
-                      onChange={(e) => setTeamBIdDraft(e.target.value)}
-                      className="w-full min-h-[44px] rounded-xl bg-[#0B1324] border border-white/15 px-3 text-xs text-white"
-                    >
-                      {dbTeams.map((tm) => (
-                        <option key={tm.id} value={tm.id}>
-                          {tm.name} ({tm.short_name})
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div>
-                    <label htmlFor="tournament-select" className="block text-xs text-[#94A3B8] mb-1">
-                      Tournament (Optional)
-                    </label>
-                    <select
-                      id="tournament-select"
-                      value={tournamentIdDraft}
-                      onChange={(e) => setTournamentIdDraft(e.target.value)}
-                      className="w-full min-h-[44px] rounded-xl bg-[#0B1324] border border-white/15 px-3 text-xs text-white"
-                    >
-                      <option value="">Standalone Match</option>
-                      {dbTournaments.map((tr) => (
-                        <option key={tr.id} value={tr.id}>
-                          {tr.name}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-              )}
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                <Input
-                  id="overs-limit"
-                  label="Overs per Innings"
-                  type="number"
-                  min={1}
-                  max={50}
-                  value={oversDraft}
-                  onChange={(e) => setOversDraft(e.target.value)}
-                />
-                <Input
-                  id="players-per-side"
-                  label="Players per Side"
-                  type="number"
-                  min={2}
-                  max={11}
-                  value={playersDraft}
-                  onChange={(e) => setPlayersDraft(e.target.value)}
-                />
-                <Input
-                  id="scheduled-at"
-                  label="Scheduled Date/Time"
-                  type="datetime-local"
-                  value={scheduledAtDraft}
-                  onChange={(e) => setScheduledAtDraft(e.target.value)}
-                />
-              </div>
-
-              <Input
-                id="venue-name"
-                label="Ground / Venue"
-                type="text"
-                value={venueDraft}
-                onChange={(e) => setVenueDraft(e.target.value)}
-              />
-
-              <div className="flex flex-wrap items-center gap-3">
-                <Button type="submit" variant="primary">
-                  {isConfigured ? 'Publish Match to Supabase' : 'Validate Match Inputs'}
-                </Button>
-                <Button type="button" variant="ghost" onClick={() => setActiveTab('overview')}>
-                  Back to Overview
-                </Button>
-              </div>
-
-              {setupErrorMsg && (
-                <p role="alert" className="text-xs text-[#FCA5A5] bg-[#7F1D1D]/40 border border-[#EF4444]/40 rounded-xl p-3">
-                  {setupErrorMsg}
-                </p>
-              )}
-              {draftNotice && (
-                <p className="text-xs sm:text-sm text-[#4ADE80]" role="status">
-                  {draftNotice}
-                </p>
-              )}
-            </form>
-          </Card>
+          {setupErrorMsg && (
+            <p role="alert" className="text-xs text-[#FCA5A5] bg-[#7F1D1D]/40 border border-[#EF4444]/40 rounded-xl p-3">
+              {setupErrorMsg}
+            </p>
+          )}
+          {draftNotice && (
+            <p className="text-xs sm:text-sm text-[#4ADE80]" role="status">
+              {draftNotice}
+            </p>
+          )}
 
           {isConfigured && dbMatches.length > 0 && (() => {
             const managedMatch = dbMatches.find((m) => m.id === managedMatchId) ?? dbMatches[0];
@@ -1046,6 +874,98 @@ export const AdminDashboardPage: React.FC = () => {
                     </div>
                   </div>
 
+                  {/* Pre-Match Rules Configuration (Locked once match starts) */}
+                  {(() => {
+                    const rulesEditable = canEditMatchRules(managedMatch, managedInnings.length);
+                    return (
+                      <div className="rounded-xl bg-[#0B1324] border border-white/10 p-3.5 space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-xs font-semibold text-white">
+                            {t.impactLimitLabel} &amp; Match Rules
+                          </span>
+                          <span
+                            className={`inline-flex items-center gap-1 text-[11px] font-semibold ${
+                              rulesEditable ? 'text-[#4ADE80]' : 'text-[#FDE68A]'
+                            }`}
+                          >
+                            {!rulesEditable && <Lock className="w-3.5 h-3.5" aria-hidden="true" />}
+                            <span>
+                              {rulesEditable ? 'Editable before match starts' : t.rulesLockedBadge}
+                            </span>
+                          </span>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+                          <div>
+                            <label htmlFor="managed-overs-limit" className="block text-[11px] text-[#94A3B8] mb-1">
+                              Overs Limit
+                            </label>
+                            <input
+                              id="managed-overs-limit"
+                              type="number"
+                              min={1}
+                              max={90}
+                              disabled={!rulesEditable}
+                              value={managedOversLimit}
+                              onChange={(e) => setManagedOversLimit(Math.max(1, Math.min(90, Number(e.target.value) || 20)))}
+                              className="w-full min-h-[40px] rounded-lg bg-[#111C33] border border-white/15 px-3 text-xs text-white disabled:opacity-50"
+                            />
+                          </div>
+
+                          <div>
+                            <label htmlFor="managed-powerplay" className="block text-[11px] text-[#94A3B8] mb-1">
+                              Powerplay Overs
+                            </label>
+                            <input
+                              id="managed-powerplay"
+                              type="number"
+                              min={0}
+                              max={50}
+                              disabled={!rulesEditable}
+                              value={managedPowerplayOvers}
+                              onChange={(e) => setManagedPowerplayOvers(Math.max(0, Math.min(50, Number(e.target.value) || 0)))}
+                              className="w-full min-h-[40px] rounded-lg bg-[#111C33] border border-white/15 px-3 text-xs text-white disabled:opacity-50"
+                            />
+                          </div>
+
+                          <label className="inline-flex items-center gap-2 text-xs text-[#CBD5E1] cursor-pointer min-h-[40px]">
+                            <input
+                              type="checkbox"
+                              disabled={!rulesEditable}
+                              checked={managedImpactEnabled}
+                              onChange={(e) => setManagedImpactEnabled(e.target.checked)}
+                              className="w-4 h-4 accent-[#15803D]"
+                            />
+                            <span>Enable Impact Players</span>
+                          </label>
+                        </div>
+
+                        {managedImpactEnabled && (
+                          <div className="space-y-1.5">
+                            <p className="text-[11px] text-[#94A3B8]">{t.impactLimitHelp}</p>
+                            <div className="flex flex-wrap gap-2">
+                              {IMPACT_SUB_LIMIT_OPTIONS.map((opt) => (
+                                <button
+                                  key={opt}
+                                  type="button"
+                                  disabled={!rulesEditable}
+                                  onClick={() => setManagedMaxImpactSubs(opt)}
+                                  className={`min-h-[40px] min-w-[44px] px-3 rounded-lg text-xs font-mono font-bold border transition-colors disabled:opacity-50 ${
+                                    managedMaxImpactSubs === opt
+                                      ? 'bg-[#15803D] border-[#22C55E] text-white'
+                                      : 'bg-[#111C33] border-white/15 text-[#CBD5E1]'
+                                  }`}
+                                >
+                                  {opt}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
+
                   <Button type="submit" size="sm" variant="secondary" disabled={managedSaving}>
                     {managedSaving ? 'Saving...' : 'Save Match Settings'}
                   </Button>
@@ -1148,137 +1068,28 @@ export const AdminDashboardPage: React.FC = () => {
           })()}
 
           {isConfigured && (
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-              <Card className="space-y-4">
-                <h3 className="text-sm font-semibold text-white">Quick Add Team &amp; Player</h3>
-                <form
-                  onSubmit={async (e) => {
-                    e.preventDefault();
-                    setSetupErrorMsg(null);
-                    try {
-                      const tm = await createTeam({
-                        name: newTeamName,
-                        short_name: newTeamShort,
-                        city: newTeamCity,
-                      });
-                      setNewTeamName('');
-                      setNewTeamShort('');
-                      setNewTeamCity('');
-                      const teams = await fetchTeams();
-                      setDbTeams(teams);
-                      if (!newPlayerTeamId) setNewPlayerTeamId(tm.id);
-                      setDraftNotice(`Team "${tm.name}" (${tm.short_name}) added.`);
-                    } catch (err) {
-                      setSetupErrorMsg(
-                        err instanceof Error ? err.message : 'Unable to create team.'
-                      );
-                    }
-                  }}
-                  className="grid grid-cols-1 sm:grid-cols-3 gap-2"
-                >
-                  <Input
-                    id="new-team-name"
-                    label="Team Name"
-                    value={newTeamName}
-                    onChange={(e) => setNewTeamName(e.target.value)}
-                    placeholder="Gomti Strikers"
-                  />
-                  <Input
-                    id="new-team-short"
-                    label="Short (2-5)"
-                    value={newTeamShort}
-                    onChange={(e) => setNewTeamShort(e.target.value)}
-                    placeholder="GOM"
-                  />
-                  <Input
-                    id="new-team-city"
-                    label="City / Area"
-                    value={newTeamCity}
-                    onChange={(e) => setNewTeamCity(e.target.value)}
-                    placeholder="Cumilla"
-                  />
-                  <div className="sm:col-span-3">
-                    <Button type="submit" size="sm" variant="secondary" disabled={!newTeamName || !newTeamShort}>
-                      Add Team
-                    </Button>
-                  </div>
-                </form>
-
-                <form
-                  onSubmit={async (e) => {
-                    e.preventDefault();
-                    if (!newPlayerTeamId || !newPlayerName) return;
-                    setSetupErrorMsg(null);
-                    try {
-                      const pl = await createPlayer({
-                        team_id: newPlayerTeamId,
-                        full_name: newPlayerName,
-                      });
-                      setNewPlayerName('');
-                      setDraftNotice(`Player "${pl.full_name}" added to roster.`);
-                    } catch (err) {
-                      setSetupErrorMsg(
-                        err instanceof Error ? err.message : 'Unable to add player.'
-                      );
-                    }
-                  }}
-                  className="pt-3 border-t border-white/10 grid grid-cols-1 sm:grid-cols-2 gap-2 items-end"
-                >
-                  <div>
-                    <label htmlFor="player-team-select" className="block text-xs text-[#94A3B8] mb-1">
-                      Roster Team
-                    </label>
-                    <select
-                      id="player-team-select"
-                      value={newPlayerTeamId}
-                      onChange={(e) => setNewPlayerTeamId(e.target.value)}
-                      className="w-full min-h-[44px] rounded-xl bg-[#0B1324] border border-white/15 px-3 text-xs text-white"
-                    >
-                      {dbTeams.map((tm) => (
-                        <option key={tm.id} value={tm.id}>
-                          {tm.name}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <Input
-                    id="new-player-name"
-                    label="Player Full Name"
-                    value={newPlayerName}
-                    onChange={(e) => setNewPlayerName(e.target.value)}
-                    placeholder="Tanvir Hasan"
-                  />
-                  <div className="sm:col-span-2">
-                    <Button type="submit" size="sm" variant="secondary" disabled={!newPlayerName || !newPlayerTeamId}>
-                      Add Player to Squad
-                    </Button>
-                  </div>
-                </form>
-              </Card>
-
-              <Card className="space-y-3">
-                <h3 className="text-sm font-semibold text-white">Match Correction Audit Log</h3>
-                {auditEvents.length === 0 ? (
-                  <p className="text-xs text-[#94A3B8]">No scoring or correction events recorded yet.</p>
-                ) : (
-                  <ul className="divide-y divide-white/10 text-xs max-h-72 overflow-y-auto">
-                    {auditEvents.map((ev) => (
-                      <li key={ev.id} className="py-2 flex items-start justify-between gap-2">
-                        <div>
-                          <span className="font-mono font-semibold text-[#22C55E]">
-                            {ev.event_type.toUpperCase()}
-                          </span>
-                          <p className="text-[#CBD5E1]">{ev.reason ?? 'Delivery recorded'}</p>
-                        </div>
-                        <span className="font-mono text-[11px] text-[#94A3B8] shrink-0">
-                          {new Date(ev.created_at).toLocaleTimeString()}
+            <Card className="space-y-3">
+              <h3 className="text-sm font-semibold text-white">Match Correction &amp; Substitution Audit Log</h3>
+              {auditEvents.length === 0 ? (
+                <p className="text-xs text-[#94A3B8]">No scoring, substitution, or correction events recorded yet.</p>
+              ) : (
+                <ul className="divide-y divide-white/10 text-xs max-h-72 overflow-y-auto">
+                  {auditEvents.map((ev) => (
+                    <li key={ev.id} className="py-2 flex items-start justify-between gap-2">
+                      <div>
+                        <span className="font-mono font-semibold text-[#22C55E]">
+                          {ev.event_type.toUpperCase()}
                         </span>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </Card>
-            </div>
+                        <p className="text-[#CBD5E1]">{ev.reason ?? 'Delivery recorded'}</p>
+                      </div>
+                      <span className="font-mono text-[11px] text-[#94A3B8] shrink-0">
+                        {new Date(ev.created_at).toLocaleTimeString()}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </Card>
           )}
         </div>
       )}
@@ -1593,303 +1404,36 @@ export const AdminDashboardPage: React.FC = () => {
       )}
 
       {activeTab === 'streaming' && (
-        <div className="space-y-6">
-          <Card className="space-y-4">
-            <div className="flex items-center gap-2 text-white">
-              <Radio className="w-5 h-5 text-[#22C55E]" aria-hidden="true" />
-              <h2 className="text-base sm:text-lg font-semibold">
-                Per-Owner Stream Session &amp; Public Destinations
-              </h2>
-            </div>
-            <p className="text-xs sm:text-sm text-[#94A3B8] leading-relaxed">
-              Stream directly to your own YouTube channel and your own Facebook Page via an external dual-RTMPS mobile encoder. LocalKhela never relays video and never stores RTMPS stream keys — enter stream keys only inside your mobile encoder app.
-            </p>
-
-            {!isConfigured ? (
-              <p className="text-xs sm:text-sm text-[#CBD5E1] rounded-xl bg-[#0B1324] border border-white/10 p-3">
-                Connect Supabase environment variables to save live stream sessions for specific matches. You can still review quality profiles, upload requirements, and encoder checklists below.
-              </p>
-            ) : dbMatches.length === 0 ? (
-              <div className="space-y-3 rounded-xl bg-[#0B1324] border border-white/10 p-3">
-                <p className="text-xs sm:text-sm text-[#CBD5E1]">
-                  Create a match in Match Setup first. Only matches owned by you can have stream sessions configured here.
-                </p>
-                <Button type="button" size="sm" variant="secondary" onClick={() => setActiveTab('match-setup')}>
-                  Go to Match Setup
-                </Button>
-              </div>
-            ) : (
-              <form
-                onSubmit={async (e) => {
-                  e.preventDefault();
-                  setStreamSaveMsg(null);
-                  setStreamErrorMsg(null);
-                  setStreamSaving(true);
-                  try {
-                    await saveMatchStreamSession(
-                      {
-                        matchId: streamMatchId,
-                        youtubeInput: streamYoutubeInput,
-                        facebookLiveUrl: streamFacebookUrl,
-                        facebookPageName: streamFacebookPageName,
-                        status: streamStatus,
-                        selectedQualityProfile: streamProfile,
-                        broadcastNotes: streamNotes,
-                        enableYouTubeDestination: enableYtDest,
-                        enableFacebookDestination: enableFbDest,
-                      },
-                      user?.id
-                    );
-                    setStreamSaveMsg('Stream session saved and broadcast to viewers via Realtime.');
-                  } catch (err) {
-                    setStreamErrorMsg(
-                      err instanceof Error ? err.message : 'Unable to save stream session.'
-                    );
-                  } finally {
-                    setStreamSaving(false);
-                  }
-                }}
-                className="space-y-4"
-              >
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <div>
-                    <label htmlFor="stream-match" className="block text-xs text-[#94A3B8] mb-1">
-                      My Owned Match
-                    </label>
-                    <select
-                      id="stream-match"
-                      value={streamMatchId}
-                      onChange={(e) => setStreamMatchId(e.target.value)}
-                      className="w-full min-h-[44px] rounded-xl bg-[#0B1324] border border-white/15 px-3 text-xs text-white"
-                    >
-                      {dbMatches.map((m) => (
-                        <option key={m.id} value={m.id}>
-                          {m.title}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div>
-                    <label htmlFor="stream-status" className="block text-xs text-[#94A3B8] mb-1">
-                      Stream Status
-                    </label>
-                    <select
-                      id="stream-status"
-                      value={streamStatus}
-                      onChange={(e) => setStreamStatus(e.target.value as StreamStatus)}
-                      className="w-full min-h-[44px] rounded-xl bg-[#0B1324] border border-white/15 px-3 text-xs text-white"
-                    >
-                      <option value="planned">Planned</option>
-                      <option value="waiting">Waiting for Encoder</option>
-                      <option value="live">Live Now</option>
-                      <option value="ended">Ended</option>
-                      <option value="unavailable">Unavailable / Offline</option>
-                    </select>
-                  </div>
-
-                  <div>
-                    <label htmlFor="stream-profile" className="block text-xs text-[#94A3B8] mb-1">
-                      Quality Profile
-                    </label>
-                    <select
-                      id="stream-profile"
-                      value={streamProfile}
-                      onChange={(e) => setStreamProfile(e.target.value as QualityProfileId)}
-                      className="w-full min-h-[44px] rounded-xl bg-[#0B1324] border border-white/15 px-3 text-xs text-white"
-                    >
-                      <option value="480p">480p (1.5–2.5 Mbps)</option>
-                      <option value="720p">720p (3.0–5.0 Mbps)</option>
-                      <option value="1080p">1080p (5.0–8.0 Mbps)</option>
-                    </select>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <Input
-                    id="stream-youtube-url"
-                    label="Your YouTube Live Watch URL or Video ID"
-                    type="text"
-                    value={streamYoutubeInput}
-                    onChange={(e) => setStreamYoutubeInput(e.target.value)}
-                    placeholder="https://youtube.com/watch?v=..."
-                  />
-                  <Input
-                    id="stream-facebook-page-name"
-                    label="Your Facebook Page Name (Optional)"
-                    type="text"
-                    value={streamFacebookPageName}
-                    onChange={(e) => setStreamFacebookPageName(e.target.value)}
-                    placeholder="e.g. Cumilla Cricket Club"
-                  />
-                  <Input
-                    id="stream-facebook-url"
-                    label="Your Facebook Page Live Watch URL (Optional)"
-                    type="url"
-                    value={streamFacebookUrl}
-                    onChange={(e) => setStreamFacebookUrl(e.target.value)}
-                    placeholder="https://www.facebook.com/..."
-                  />
-                </div>
-
-                <div className="flex flex-wrap gap-5 text-xs text-[#CBD5E1]">
-                  <label className="inline-flex items-center gap-2 cursor-pointer min-h-[36px]">
-                    <input
-                      type="checkbox"
-                      checked={enableYtDest}
-                      onChange={(e) => setEnableYtDest(e.target.checked)}
-                      className="w-4 h-4 accent-[#15803D]"
-                    />
-                    <span>YouTube Destination Active</span>
-                  </label>
-                  <label className="inline-flex items-center gap-2 cursor-pointer min-h-[36px]">
-                    <input
-                      type="checkbox"
-                      checked={enableFbDest}
-                      onChange={(e) => setEnableFbDest(e.target.checked)}
-                      className="w-4 h-4 accent-[#15803D]"
-                    />
-                    <span>My Facebook Page Active (Dual Output)</span>
-                  </label>
-                </div>
-
-                <Input
-                  id="stream-notes"
-                  label="Viewer / Broadcast Status Note"
-                  type="text"
-                  value={streamNotes}
-                  onChange={(e) => setStreamNotes(e.target.value)}
-                  placeholder="e.g. Toss at 6:30 PM BST; stream starts 5 mins prior."
-                />
-
-                {streamErrorMsg && (
-                  <p role="alert" className="text-xs text-[#FCA5A5] bg-[#7F1D1D]/40 border border-[#EF4444]/40 rounded-xl p-3">
-                    {streamErrorMsg}
-                  </p>
-                )}
-                {streamSaveMsg && (
-                  <p role="status" className="text-xs text-[#86EFAC] bg-[#14532D]/40 border border-[#22C55E]/40 rounded-xl p-3">
-                    {streamSaveMsg}
-                  </p>
-                )}
-
-                <Button type="submit" variant="primary" disabled={streamSaving || !streamMatchId}>
-                  {streamSaving ? 'Saving Stream Session...' : 'Save Stream Session'}
-                </Button>
-              </form>
-            )}
-          </Card>
-
-          {/* Manual Dual-RTMPS Guide & Future Optional Meta OAuth Notice */}
-          <Card className="space-y-4">
-            <div className="space-y-1">
-              <h2 className="text-base sm:text-lg font-semibold text-white">
-                Manual Dual-RTMPS Setup (YouTube Live + Your Own Facebook Page)
-              </h2>
-              <p className="text-xs text-[#94A3B8]">
-                Each Match Owner streams directly to their own Facebook Page and YouTube channel via an external mobile encoder. Stream keys stay strictly inside your encoder app.
-              </p>
-            </div>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              {DUAL_RTMPS_ENCODER_GUIDE.map((item) => (
-                <div
-                  key={item.step}
-                  className="rounded-xl bg-[#0B1324] border border-white/10 p-3.5 space-y-1 text-xs"
-                >
-                  <p className="font-semibold text-[#4ADE80]">
-                    Step {item.step}: {item.title}
-                  </p>
-                  <p className="text-[#CBD5E1] leading-relaxed">{item.detail}</p>
-                </div>
-              ))}
-            </div>
-            <p className="text-xs text-[#94A3B8] rounded-xl bg-[#0B1324] border border-white/10 p-3">
-              <strong className="text-white">Future Optional Meta OAuth:</strong> Optional one-click Facebook Page selection via Meta OAuth is documented in{' '}
-              <span className="font-mono text-[#CBD5E1]">docs/META_OAUTH_PLAN.md</span> and remains optional pending Meta App Review. Manual RTMPS configuration always works without Meta permissions.
-            </p>
-          </Card>
-
-          {/* Selectable 480p / 720p / 1080p Profiles & Bandwidth Requirement */}
-          <Card className="space-y-4">
-            <div className="flex items-center gap-2 text-white">
-              <CheckSquare className="w-5 h-5 text-[#22C55E]" aria-hidden="true" />
-              <h2 className="text-base sm:text-lg font-semibold">{t.encoderReadinessTitle}</h2>
-            </div>
-
-            {(() => {
-              const destCount: 1 | 2 = enableYtDest && enableFbDest ? 2 : 1;
-              const req = calculateRequiredUploadMbps(streamProfile, destCount);
-              return (
-                <div className="rounded-xl bg-[#0B1324] border border-[#F59E0B]/40 p-4 space-y-1.5 text-xs">
-                  <p className="font-semibold text-[#FDE68A]">
-                    Bandwidth &amp; Dual-Output Check ({streamProfile}, {destCount === 2 ? 'Dual YouTube + Facebook' : 'Single Destination'})
-                  </p>
-                  <p className="text-[#CBD5E1]">
-                    Combined target bitrate: <strong className="font-mono text-white">{req.totalBitrateKbps} kbps</strong> ({req.recommendedUploadMbps} Mbps). Run a live upload speed test at the ground and confirm at least{' '}
-                    <strong className="font-mono text-[#4ADE80]">{req.safetyHeadroomMbps} Mbps sustained upload</strong> before going live.
-                  </p>
-                  <p className="text-[#94A3B8]">
-                    Note: LocalKhela cannot remotely control external Android encoders or guarantee simultaneous dual RTMPS output if your encoder app supports only one destination.
-                  </p>
-                </div>
-              );
-            })()}
-
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-              {(['480p', '720p', '1080p'] as const).map((pid) => {
-                const spec = STREAM_QUALITY_PROFILES[pid];
-                const selected = streamProfile === pid;
-                return (
-                  <button
-                    key={pid}
-                    type="button"
-                    onClick={() => setStreamProfile(pid)}
-                    className={`text-left rounded-xl bg-[#0B1324] border p-4 space-y-1.5 transition-colors ${
-                      selected ? 'border-[#22C55E] ring-1 ring-[#22C55E]' : 'border-white/10 hover:border-white/25'
-                    }`}
-                  >
-                    <p className="text-sm font-bold text-white">
-                      {spec.id} · {spec.resolution} @ {spec.fps} FPS
-                    </p>
-                    <p className="font-mono text-xs text-[#22C55E]">
-                      Single: {spec.singleOutputUploadMbps} · Dual: {spec.dualOutputUploadMbps}
-                    </p>
-                    <p className="text-xs text-[#94A3B8]">{spec.notes}</p>
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2">
-              <div className="rounded-xl bg-[#0B1324] border border-white/10 p-4 space-y-2">
-                <h3 className="text-sm font-semibold text-white">Multi-Phone Setup (Recommended)</h3>
-                <ul className="space-y-1.5 text-xs text-[#CBD5E1] list-disc pl-4">
-                  {MULTI_PHONE_CHECKLIST.map((item) => (
-                    <li key={item}>{item}</li>
-                  ))}
-                </ul>
-              </div>
-              <div className="rounded-xl bg-[#0B1324] border border-white/10 p-4 space-y-2">
-                <h3 className="text-sm font-semibold text-white">Single-Phone Caveats</h3>
-                <ul className="space-y-1.5 text-xs text-[#CBD5E1] list-disc pl-4">
-                  {SINGLE_PHONE_CHECKLIST.map((item) => (
-                    <li key={item}>{item}</li>
-                  ))}
-                </ul>
-              </div>
-            </div>
-          </Card>
-        </div>
+        <BroadcastStudioPanel
+          isConfigured={isConfigured}
+          userId={user?.id}
+          ownedMatches={dbMatches}
+          selectedMatchId={streamMatchId}
+          onSelectMatchId={setStreamMatchId}
+          onGoToMatchSetup={() => setActiveTab('match-setup')}
+        />
       )}
 
       {activeTab === 'overlay' && (() => {
         const targetMatchId =
           isConfigured && overlayMatchId ? overlayMatchId : SAMPLE_MATCHES[0].id;
+        let validatedSponsorLogo: string | null = null;
+        try {
+          validatedSponsorLogo = sanitizeOptionalHttpUrl(overlaySponsorLogoUrl);
+        } catch {
+          validatedSponsorLogo = null;
+        }
         const currentOverlayConfig: OverlayConfig = {
           layout: overlayLayout,
           fontScale: overlayFontScale,
           theme: overlayTheme,
           bg: overlayBg,
+          screenMode: overlayScreenMode,
+          showTicker: overlayShowTicker,
+          tickerText: overlayTickerText,
+          sponsorName: overlaySponsorName,
+          sponsorLogoUrl: validatedSponsorLogo,
+          promoBannerText: overlayPromoBannerText,
         };
         const origin =
           typeof window !== 'undefined' ? window.location.origin : 'https://localkhela.pages.dev';
@@ -1911,10 +1455,10 @@ export const AdminDashboardPage: React.FC = () => {
                 </h2>
               </div>
               <p className="text-xs sm:text-sm text-[#94A3B8] leading-relaxed">
-                Configure the transparent scoreboard URL for external Android encoders (or chroma-key green if transparent web overlays are unsupported on your encoder app).
+                Configure themes, responsive lower-third/fullscreen layouts, intro/closing cards, live ticker, and sponsor branding for external mobile encoders, OBS, or vMix.
               </p>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
                 <div>
                   <label htmlFor="overlay-match" className="block text-xs text-[#94A3B8] mb-1">
                     Target Match
@@ -1951,7 +1495,24 @@ export const AdminDashboardPage: React.FC = () => {
                   >
                     <option value="compact">Compact (Single Bar)</option>
                     <option value="standard">Standard (Lower Third)</option>
-                    <option value="expanded">Expanded (Match Header + Lower Third)</option>
+                    <option value="expanded">Expanded (Header + Ticker)</option>
+                    <option value="fullscreen">Fullscreen Score Card</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label htmlFor="overlay-screen-mode" className="block text-xs text-[#94A3B8] mb-1">
+                    Screen Mode
+                  </label>
+                  <select
+                    id="overlay-screen-mode"
+                    value={overlayScreenMode}
+                    onChange={(e) => setOverlayScreenMode(e.target.value as OverlayScreenMode)}
+                    className="w-full min-h-[44px] rounded-xl bg-[#0B1324] border border-white/15 px-3 text-xs text-white"
+                  >
+                    <option value="live">Live Scoreboard</option>
+                    <option value="intro">Match Intro Card</option>
+                    <option value="closing">Closing / Result Card</option>
                   </select>
                 </div>
 
@@ -1983,6 +1544,9 @@ export const AdminDashboardPage: React.FC = () => {
                   >
                     <option value="dark">Broadcast Dark</option>
                     <option value="contrast">High Contrast</option>
+                    <option value="emerald">Emerald Pitch</option>
+                    <option value="gold">Championship Gold</option>
+                    <option value="light">Daylight White</option>
                   </select>
                 </div>
 
@@ -2002,10 +1566,66 @@ export const AdminDashboardPage: React.FC = () => {
                 </div>
               </div>
 
+              {/* Ticker & Sponsor Branding */}
+              <div className="rounded-xl bg-[#0B1324] border border-white/10 p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-xs font-semibold text-white">
+                    Broadcast Ticker &amp; Sponsor Branding (Optional)
+                  </p>
+                  <label className="inline-flex items-center gap-2 text-xs text-[#CBD5E1] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={overlayShowTicker}
+                      onChange={(e) => setOverlayShowTicker(e.target.checked)}
+                      className="w-4 h-4 accent-[#15803D]"
+                    />
+                    <span>Show Score Ticker</span>
+                  </label>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                  <Input
+                    id="overlay-ticker-text"
+                    label="Custom Score Ticker Text"
+                    type="text"
+                    maxLength={160}
+                    value={overlayTickerText}
+                    onChange={(e) => setOverlayTickerText(e.target.value)}
+                    placeholder="e.g. Finals Day · Cumilla Stadium"
+                  />
+                  <Input
+                    id="overlay-sponsor-name"
+                    label="Sponsor Name"
+                    type="text"
+                    maxLength={60}
+                    value={overlaySponsorName}
+                    onChange={(e) => setOverlaySponsorName(e.target.value)}
+                    placeholder="e.g. Padma Sports"
+                  />
+                  <Input
+                    id="overlay-sponsor-logo"
+                    label="Sponsor Logo URL (https://)"
+                    type="url"
+                    maxLength={300}
+                    value={overlaySponsorLogoUrl}
+                    onChange={(e) => setOverlaySponsorLogoUrl(e.target.value)}
+                    placeholder="https://example.com/logo.png"
+                  />
+                  <Input
+                    id="overlay-promo-text"
+                    label="Promo Banner Text"
+                    type="text"
+                    maxLength={120}
+                    value={overlayPromoBannerText}
+                    onChange={(e) => setOverlayPromoBannerText(e.target.value)}
+                    placeholder="e.g. Follow LocalKhela for full scorecard"
+                  />
+                </div>
+              </div>
+
               {/* Live Overlay Preview Canvas */}
               <div className="space-y-2">
                 <p className="text-xs font-medium text-[#CBD5E1]">
-                  Live Graphic Preview ({overlayLayout} · {overlayTheme} · {overlayBg})
+                  Live Graphic Preview ({overlayScreenMode} · {overlayLayout} · {overlayTheme} · {overlayBg})
                 </p>
                 <div
                   className={`rounded-xl border border-white/15 p-4 sm:p-6 flex items-end justify-center min-h-[160px] ${
@@ -2084,6 +1704,9 @@ export const AdminDashboardPage: React.FC = () => {
                     setOverlayErrorMsg(null);
                     setOverlaySaving(true);
                     try {
+                      if (overlaySponsorLogoUrl.trim()) {
+                        sanitizeOptionalHttpUrl(overlaySponsorLogoUrl);
+                      }
                       await saveMatchOverlayConfig(
                         overlayMatchId,
                         currentOverlayConfig,

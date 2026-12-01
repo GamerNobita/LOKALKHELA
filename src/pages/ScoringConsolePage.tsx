@@ -2,13 +2,18 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
   AlertTriangle,
+  ArrowLeftRight,
+  Bookmark,
   CheckCircle2,
   CloudOff,
   Play,
   RefreshCw,
   RotateCcw,
   ShieldAlert,
+  Sparkles,
+  Trash2,
   UserCheck,
+  Zap,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useLanguage } from '../i18n/LanguageContext';
@@ -26,9 +31,25 @@ import {
   formatDeliveryToken,
   generateIdempotencyKey,
   type Delivery,
+  type DismissedEnd,
   type ExtraType,
+  type SubExtraType,
   type WicketType,
 } from '../lib/scoring';
+import {
+  getActivePlayingPlayersForTeam,
+  getImpactCandidatesForTeam,
+  parseMatchRulesConfig,
+  validateImpactSubstitution,
+  validateImpactSubstitutionReversal,
+} from '../lib/impactPlayer';
+import {
+  deriveHighlightFromDelivery,
+  HIGHLIGHT_CATEGORY_LABELS,
+  NO_EXTERNAL_REPLAY_CAPABILITY,
+  sortHighlightsChronological,
+  type HighlightCategory,
+} from '../lib/highlights';
 import {
   enqueuePendingDelivery,
   loadPendingQueue,
@@ -44,8 +65,25 @@ import {
   voidDeliveryRpc,
   type InningsDbRow,
 } from '../services/scoringService';
+import {
+  correctOrVoidImpactSubstitutionRpc,
+  fetchMatchSquad,
+  fetchMatchSubstitutions,
+  performImpactSubstitutionRpc,
+} from '../services/impactService';
+import {
+  createMatchHighlight,
+  fetchMatchHighlights,
+  voidMatchHighlight,
+} from '../services/highlightService';
 import { fetchMyMatchHistory } from '../services/api';
-import type { MatchRow, PlayerRow } from '../types/database';
+import type {
+  MatchHighlightRow,
+  MatchRow,
+  MatchSquadMemberRow,
+  MatchSubstitutionRow,
+  PlayerRow,
+} from '../types/database';
 import { Button } from '../components/ui/Button';
 import { Card } from '../components/ui/Card';
 
@@ -97,12 +135,19 @@ export const ScoringConsolePage: React.FC = () => {
   const [matchRoles, setMatchRoles] = useState<Record<string, MatchParticipationRole>>({});
   const [loadingMatches, setLoadingMatches] = useState<boolean>(false);
   const [selectedMatchId, setSelectedMatchId] = useState<string>('');
+  const [allInnings, setAllInnings] = useState<InningsDbRow[]>([]);
   const [inningsCount, setInningsCount] = useState<number>(0);
   const [activeInnings, setActiveInnings] = useState<InningsDbRow | null>(null);
   const [inningsLoading, setInningsLoading] = useState<boolean>(false);
   const [startingInnings, setStartingInnings] = useState<boolean>(false);
   const [battingFirstChoice, setBattingFirstChoice] = useState<'team_a' | 'team_b'>('team_a');
   const [players, setPlayers] = useState<PlayerRow[]>([]);
+  const [squadMembers, setSquadMembers] = useState<MatchSquadMemberRow[]>([]);
+  const [substitutions, setSubstitutions] = useState<MatchSubstitutionRow[]>([]);
+  const [highlights, setHighlights] = useState<MatchHighlightRow[]>([]);
+  const [localHighlights, setLocalHighlights] = useState<MatchHighlightRow[]>([]);
+  const [customHighlightTitle, setCustomHighlightTitle] = useState<string>('');
+  const [savingHighlight, setSavingHighlight] = useState<boolean>(false);
   const [serverDeliveries, setServerDeliveries] = useState<Delivery[]>([]);
   const [pendingQueue, setPendingQueue] = useState<QueuedDeliveryItem[]>([]);
   const [syncError, setSyncError] = useState<string | null>(null);
@@ -122,11 +167,23 @@ export const ScoringConsolePage: React.FC = () => {
   const [overthrowBonus, setOverthrowBonus] = useState<number>(0);
   const [extraPanel, setExtraPanel] = useState<ExtraType | null>(null);
   const [extraRunsInput, setExtraRunsInput] = useState<number>(1);
+  const [noBallSubType, setNoBallSubType] = useState<SubExtraType>('none');
   const [wicketModalOpen, setWicketModalOpen] = useState(false);
   const [wicketType, setWicketType] = useState<WicketType>('caught');
   const [dismissedSide, setDismissedSide] = useState<'striker' | 'non_striker'>('striker');
+  const [dismissedEnd, setDismissedEnd] = useState<DismissedEnd>('striker_end');
+  const [runOutRuns, setRunOutRuns] = useState<number>(0);
   const [nextBatterId, setNextBatterId] = useState<string>('bat-3');
   const [validationError, setValidationError] = useState<string | null>(null);
+
+  // Impact Player substitution drawer
+  const [impactDrawerOpen, setImpactDrawerOpen] = useState(false);
+  const [impactTeamId, setImpactTeamId] = useState<string>('');
+  const [impactOutId, setImpactOutId] = useState<string>('');
+  const [impactInId, setImpactInId] = useState<string>('');
+  const [impactReason, setImpactReason] = useState<string>('Tactical Impact Substitution');
+  const [submittingImpact, setSubmittingImpact] = useState(false);
+  const [reversingSubId, setReversingSubId] = useState<string | null>(null);
 
   const isRemoteMode = isConfigured && Boolean(user) && Boolean(activeInnings);
 
@@ -182,12 +239,22 @@ export const ScoringConsolePage: React.FC = () => {
   const reloadRemoteInnings = useCallback(async (match: MatchRow) => {
     setInningsLoading(true);
     try {
-      const [inningsList, matchPlayers] = await Promise.all([
+      const [inningsList, matchPlayers, squadList, subsList, highlightList] = await Promise.all([
         fetchInningsForMatch(match.id),
         fetchMatchPlayers(match.team_a_id, match.team_b_id),
+        fetchMatchSquad(match.id).catch(() => []),
+        fetchMatchSubstitutions(match.id).catch(() => []),
+        fetchMatchHighlights(match.id).catch(() => []),
       ]);
       setPlayers(matchPlayers);
+      setSquadMembers(squadList);
+      setSubstitutions(subsList);
+      setHighlights(highlightList);
+      setAllInnings(inningsList);
       setInningsCount(inningsList.length);
+      setImpactTeamId((prev) =>
+        prev === match.team_a_id || prev === match.team_b_id ? prev : match.team_a_id
+      );
 
       const currentInnings =
         inningsList.find((i) => !i.is_completed) ?? inningsList[inningsList.length - 1] ?? null;
@@ -198,16 +265,26 @@ export const ScoringConsolePage: React.FC = () => {
         setServerDeliveries(deliveries);
         setPendingQueue(loadPendingQueue(currentInnings.id));
 
-        const battingRoster = matchPlayers.filter(
-          (p) => p.team_id === currentInnings.batting_team_id
+        const battingRoster = getActivePlayingPlayersForTeam(
+          matchPlayers,
+          squadList,
+          currentInnings.batting_team_id
         );
-        const bowlingRoster = matchPlayers.filter(
-          (p) => p.team_id === currentInnings.bowling_team_id
+        const bowlingRoster = getActivePlayingPlayersForTeam(
+          matchPlayers,
+          squadList,
+          currentInnings.bowling_team_id
         );
+        const rules = parseMatchRulesConfig(match.rules_config);
         const computed = calculateInningsTotal(deliveries, {
-          oversLimit: match.overs_limit,
+          oversLimit:
+            currentInnings.overs_limit_override ??
+            (currentInnings.is_super_over ? 1 : match.overs_limit),
           playersPerSide: match.players_per_side,
           target: currentInnings.target_runs ?? undefined,
+          powerplayOvers: rules.powerplayOvers,
+          isSuperOver: Boolean(currentInnings.is_super_over),
+          isTestMatch: match.match_format === 'Test',
         });
 
         setStrikerId(computed.activeStrikerId ?? battingRoster[0]?.id ?? '');
@@ -229,12 +306,21 @@ export const ScoringConsolePage: React.FC = () => {
     [matches, selectedMatchId]
   );
 
+  const matchRules = useMemo(
+    () => parseMatchRulesConfig(selectedMatch?.rules_config),
+    [selectedMatch]
+  );
+
   useEffect(() => {
     if (selectedMatch) {
       reloadRemoteInnings(selectedMatch);
     } else if (isConfigured) {
       setActiveInnings(null);
+      setAllInnings([]);
       setInningsCount(0);
+      setSquadMembers([]);
+      setSubstitutions([]);
+      setHighlights([]);
     }
   }, [selectedMatch, reloadRemoteInnings, isConfigured]);
 
@@ -249,6 +335,18 @@ export const ScoringConsolePage: React.FC = () => {
     onInningsChange: () => {
       if (selectedMatch) {
         reloadRemoteInnings(selectedMatch);
+      }
+    },
+    onSubstitutionChange: () => {
+      if (selectedMatch) {
+        reloadRemoteInnings(selectedMatch);
+      }
+    },
+    onHighlightChange: () => {
+      if (selectedMatch) {
+        fetchMatchHighlights(selectedMatch.id)
+          .then(setHighlights)
+          .catch(() => undefined);
       }
     },
     onResyncRequired: () => {
@@ -267,17 +365,23 @@ export const ScoringConsolePage: React.FC = () => {
   const inningsOptions = useMemo(() => {
     if (isRemoteMode && selectedMatch && activeInnings) {
       return {
-        oversLimit: selectedMatch.overs_limit,
+        oversLimit:
+          activeInnings.overs_limit_override ??
+          (activeInnings.is_super_over ? 1 : selectedMatch.overs_limit),
         playersPerSide: selectedMatch.players_per_side,
         target: activeInnings.target_runs ?? undefined,
+        powerplayOvers: matchRules.powerplayOvers,
+        isSuperOver: Boolean(activeInnings.is_super_over),
+        isTestMatch: selectedMatch.match_format === 'Test',
       };
     }
     return {
       oversLimit: localOversLimit,
       playersPerSide: 11,
       target: localTarget,
+      powerplayOvers: 3,
     };
-  }, [isRemoteMode, selectedMatch, activeInnings, localOversLimit, localTarget]);
+  }, [isRemoteMode, selectedMatch, activeInnings, matchRules, localOversLimit, localTarget]);
 
   const totals = useMemo(
     () => calculateInningsTotal(combinedDeliveries, inningsOptions),
@@ -286,21 +390,25 @@ export const ScoringConsolePage: React.FC = () => {
 
   const battingPlayers: LocalPlayer[] = useMemo(() => {
     if (isRemoteMode && activeInnings) {
-      return players
-        .filter((p) => p.team_id === activeInnings.batting_team_id)
-        .map((p) => ({ id: p.id, name: p.full_name, teamId: p.team_id ?? '' }));
+      return getActivePlayingPlayersForTeam(
+        players,
+        squadMembers,
+        activeInnings.batting_team_id
+      ).map((p) => ({ id: p.id, name: p.full_name, teamId: p.team_id ?? '' }));
     }
     return LOCAL_TEAM_BATTING;
-  }, [isRemoteMode, activeInnings, players]);
+  }, [isRemoteMode, activeInnings, players, squadMembers]);
 
   const bowlingPlayers: LocalPlayer[] = useMemo(() => {
     if (isRemoteMode && activeInnings) {
-      return players
-        .filter((p) => p.team_id === activeInnings.bowling_team_id)
-        .map((p) => ({ id: p.id, name: p.full_name, teamId: p.team_id ?? '' }));
+      return getActivePlayingPlayersForTeam(
+        players,
+        squadMembers,
+        activeInnings.bowling_team_id
+      ).map((p) => ({ id: p.id, name: p.full_name, teamId: p.team_id ?? '' }));
     }
     return LOCAL_TEAM_BOWLING;
-  }, [isRemoteMode, activeInnings, players]);
+  }, [isRemoteMode, activeInnings, players, squadMembers]);
 
   const syncQueueNow = useCallback(async () => {
     if (!isRemoteMode || !activeInnings || !isOnline || isSyncing) return;
@@ -350,8 +458,11 @@ export const ScoringConsolePage: React.FC = () => {
     batRuns: number;
     extras: number;
     extraType: ExtraType;
+    subExtraType?: SubExtraType;
+    subExtras?: number;
     wicketType: WicketType;
     dismissedPlayerId: string | null;
+    dismissedEnd?: DismissedEnd | null;
     replacementBatterId?: string;
   }) => {
     setValidationError(null);
@@ -379,8 +490,12 @@ export const ScoringConsolePage: React.FC = () => {
         batRuns: params.batRuns,
         extras: params.extras,
         extraType: params.extraType,
+        subExtraType: params.subExtraType,
+        subExtras: params.subExtras,
         wicketType: params.wicketType,
         dismissedPlayerId: params.dismissedPlayerId,
+        dismissedEnd: params.dismissedEnd ?? null,
+        replacementBatterId: params.replacementBatterId ?? null,
         scorerId: user?.id ?? 'local-preview-scorer',
         idempotencyKey: generateIdempotencyKey('lk'),
       });
@@ -404,6 +519,8 @@ export const ScoringConsolePage: React.FC = () => {
       setNonStrikerId(nextNS);
       setOverthrowBonus(0);
       setExtraPanel(null);
+      setNoBallSubType('none');
+      setRunOutRuns(0);
       setWicketModalOpen(false);
     };
 
@@ -486,7 +603,12 @@ export const ScoringConsolePage: React.FC = () => {
     totals.legalBalls > 0 &&
     totals.ballsInCurrentOver === 0 &&
     !totals.isCompleted &&
-    !canBowlerBowlOver(combinedDeliveries, bowlerId, totals.oversCompleted);
+    !canBowlerBowlOver(
+      combinedDeliveries,
+      bowlerId,
+      totals.oversCompleted,
+      matchRules.allowNonConsecutiveBowler
+    );
 
   const availableReplacementBatters = battingPlayers.filter(
     (p) =>
@@ -502,6 +624,208 @@ export const ScoringConsolePage: React.FC = () => {
   const selectedMatchIsOwned = Boolean(
     selectedMatch && user && isMatchOwnedByUser(selectedMatch, user.id)
   );
+
+  const isChasingInningsTied = Boolean(
+    activeInnings &&
+      activeInnings.target_runs !== null &&
+      totals.isCompleted &&
+      totals.totalRuns === activeInnings.target_runs - 1
+  );
+
+  const superOverRoundInnings = activeInnings?.is_super_over
+    ? allInnings.filter((i) => i.is_super_over && i.super_over_round === activeInnings.super_over_round)
+    : [];
+
+  const needsSecondSuperOverInnings = Boolean(
+    activeInnings?.is_super_over &&
+      totals.isCompleted &&
+      superOverRoundInnings.length === 1
+  );
+
+  const canStartNewSuperOver = Boolean(
+    isRemoteMode &&
+      selectedMatch &&
+      activeInnings &&
+      selectedMatchIsOwned &&
+      matchRules.superOverEnabled &&
+      isChasingInningsTied &&
+      !needsSecondSuperOverInnings &&
+      allInnings.length >= 2
+  );
+
+  const impactXiPlayers = useMemo(() => {
+    if (!selectedMatch || !impactTeamId) return [];
+    const teamSquad = squadMembers.filter(
+      (m) => m.team_id === impactTeamId && m.squad_role === 'playing_xi'
+    );
+    const xiIds = new Set(teamSquad.map((m) => m.player_id));
+    return players.filter((p) => xiIds.has(p.id));
+  }, [selectedMatch, impactTeamId, squadMembers, players]);
+
+  const impactCandidates = useMemo(() => {
+    if (!selectedMatch || !impactTeamId) return [];
+    return getImpactCandidatesForTeam(players, squadMembers, impactTeamId);
+  }, [selectedMatch, impactTeamId, players, squadMembers]);
+
+  const impactValidation = useMemo(() => {
+    if (!selectedMatch || !impactTeamId) return null;
+    return validateImpactSubstitution({
+      matchStatus: selectedMatch.status,
+      isSuperOver: Boolean(activeInnings?.is_super_over),
+      rulesConfig: matchRules,
+      squadMembers,
+      existingSubstitutions: substitutions,
+      teamId: impactTeamId,
+      playerOutId: impactOutId,
+      playerInId: impactInId,
+      isAuthorizedScorer: Boolean(selectedMatch && matchRoles[selectedMatch.id]),
+      activeCreasePlayerIds: [strikerId, nonStrikerId],
+    });
+  }, [
+    selectedMatch,
+    impactTeamId,
+    activeInnings,
+    matchRules,
+    squadMembers,
+    substitutions,
+    impactOutId,
+    impactInId,
+    matchRoles,
+    strikerId,
+    nonStrikerId,
+  ]);
+
+  const handlePerformImpactSubstitution = async () => {
+    if (!selectedMatch || !impactValidation?.valid) return;
+    setSubmittingImpact(true);
+    setSyncError(null);
+    setValidationError(null);
+    try {
+      await performImpactSubstitutionRpc({
+        matchId: selectedMatch.id,
+        inningsId: activeInnings?.id ?? null,
+        teamId: impactTeamId,
+        playerOutId: impactOutId,
+        playerInId: impactInId,
+        reason: impactReason.trim() || 'Impact Player substitution',
+      });
+      setImpactOutId('');
+      setImpactInId('');
+      setImpactDrawerOpen(false);
+      await reloadRemoteInnings(selectedMatch);
+    } catch (err) {
+      setSyncError(err instanceof Error ? err.message : 'Unable to perform Impact Player substitution.');
+    } finally {
+      setSubmittingImpact(false);
+    }
+  };
+
+  const handleReverseImpactSubstitution = async (sub: MatchSubstitutionRow) => {
+    if (!selectedMatch) return;
+    const activeDeliveriesAfterSub = combinedDeliveries.some(
+      (d) =>
+        !d.isVoided &&
+        (d.overIndex > sub.over_index ||
+          (d.overIndex === sub.over_index && d.legalBallCount > sub.legal_ball_count)) &&
+        (d.strikerId === sub.player_in_id ||
+          d.nonStrikerId === sub.player_in_id ||
+          d.bowlerId === sub.player_in_id)
+    );
+    const revCheck = validateImpactSubstitutionReversal({
+      matchStatus: selectedMatch.status,
+      substitution: sub,
+      isAuthorizedScorer: Boolean(matchRoles[selectedMatch.id]),
+      incomingPlayerHasRecordedBallAfterSub: activeDeliveriesAfterSub,
+    });
+    if (!revCheck.valid) {
+      setValidationError(revCheck.errors[0]);
+      return;
+    }
+
+    setReversingSubId(sub.id);
+    setSyncError(null);
+    setValidationError(null);
+    try {
+      await correctOrVoidImpactSubstitutionRpc({
+        substitutionId: sub.id,
+        reason: 'Scorer corrected accidental Impact Player substitution',
+      });
+      await reloadRemoteInnings(selectedMatch);
+    } catch (err) {
+      setSyncError(err instanceof Error ? err.message : 'Unable to reverse Impact Player substitution.');
+    } finally {
+      setReversingSubId(null);
+    }
+  };
+
+  const handleQuickMarkHighlight = async (category: HighlightCategory) => {
+    setValidationError(null);
+    setSyncError(null);
+    const latestActiveDelivery =
+      combinedDeliveries.filter((d) => !d.isVoided).slice(-1)[0] ?? null;
+    const derived = deriveHighlightFromDelivery({
+      category,
+      delivery: latestActiveDelivery,
+      resolvePlayerName: findPlayerName,
+      customTitle: category === 'custom' ? customHighlightTitle : undefined,
+    });
+
+    if (!isRemoteMode || !selectedMatch) {
+      const nowIso = new Date().toISOString();
+      const localEntry: MatchHighlightRow = {
+        id: `local-hl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        match_id: LOCAL_MATCH_ID,
+        innings_id: LOCAL_INNINGS_ID,
+        delivery_id: null,
+        over_index: latestActiveDelivery?.overIndex ?? totals.oversCompleted,
+        legal_ball_count: latestActiveDelivery?.legalBallCount ?? totals.ballsInCurrentOver,
+        category,
+        title: derived.title,
+        notes: null,
+        event_timestamp: nowIso,
+        created_by: user?.id ?? 'local-preview-scorer',
+        created_at: nowIso,
+        is_voided: false,
+      };
+      setLocalHighlights((prev) => [...prev, localEntry]);
+      if (category === 'custom') setCustomHighlightTitle('');
+      return;
+    }
+
+    setSavingHighlight(true);
+    try {
+      const created = await createMatchHighlight(
+        {
+          matchId: selectedMatch.id,
+          inningsId: activeInnings?.id ?? null,
+          overIndex: latestActiveDelivery?.overIndex ?? totals.oversCompleted,
+          legalBallCount: latestActiveDelivery?.legalBallCount ?? totals.ballsInCurrentOver,
+          category,
+          title: derived.title,
+        },
+        user!.id
+      );
+      setHighlights((prev) => [...prev, created]);
+      if (category === 'custom') setCustomHighlightTitle('');
+    } catch (err) {
+      setSyncError(err instanceof Error ? err.message : 'Unable to mark match highlight.');
+    } finally {
+      setSavingHighlight(false);
+    }
+  };
+
+  const handleVoidHighlight = async (highlightId: string) => {
+    if (!isRemoteMode) {
+      setLocalHighlights((prev) => prev.filter((h) => h.id !== highlightId));
+      return;
+    }
+    try {
+      await voidMatchHighlight(highlightId);
+      setHighlights((prev) => prev.filter((h) => h.id !== highlightId));
+    } catch (err) {
+      setSyncError(err instanceof Error ? err.message : 'Unable to remove highlight marker.');
+    }
+  };
 
   const handleStartFirstInnings = async () => {
     if (!selectedMatch || !selectedMatchIsOwned) return;
@@ -541,6 +865,55 @@ export const ScoringConsolePage: React.FC = () => {
       await reloadRemoteInnings(selectedMatch);
     } catch (err) {
       setSyncError(err instanceof Error ? err.message : 'Unable to start 2nd innings.');
+    } finally {
+      setStartingInnings(false);
+    }
+  };
+
+  const handleStartSuperOverFirstInnings = async () => {
+    if (!selectedMatch || !selectedMatchIsOwned || !activeInnings) return;
+    setStartingInnings(true);
+    setSyncError(null);
+    try {
+      const prevMaxRound = allInnings.reduce(
+        (max, inn) => Math.max(max, inn.super_over_round ?? 0),
+        0
+      );
+      await createInningsForMatch({
+        matchId: selectedMatch.id,
+        inningsNumber: allInnings.length + 1,
+        battingTeamId: activeInnings.batting_team_id,
+        bowlingTeamId: activeInnings.bowling_team_id,
+        isSuperOver: true,
+        superOverRound: prevMaxRound + 1,
+        oversLimitOverride: 1,
+      });
+      await reloadRemoteInnings(selectedMatch);
+    } catch (err) {
+      setSyncError(err instanceof Error ? err.message : 'Unable to start Super Over.');
+    } finally {
+      setStartingInnings(false);
+    }
+  };
+
+  const handleStartSuperOverSecondInnings = async () => {
+    if (!selectedMatch || !selectedMatchIsOwned || !activeInnings) return;
+    setStartingInnings(true);
+    setSyncError(null);
+    try {
+      await createInningsForMatch({
+        matchId: selectedMatch.id,
+        inningsNumber: allInnings.length + 1,
+        battingTeamId: activeInnings.bowling_team_id,
+        bowlingTeamId: activeInnings.batting_team_id,
+        targetRuns: totals.totalRuns + 1,
+        isSuperOver: true,
+        superOverRound: activeInnings.super_over_round ?? 1,
+        oversLimitOverride: 1,
+      });
+      await reloadRemoteInnings(selectedMatch);
+    } catch (err) {
+      setSyncError(err instanceof Error ? err.message : 'Unable to start Super Over 2nd innings.');
     } finally {
       setStartingInnings(false);
     }
@@ -724,6 +1097,7 @@ export const ScoringConsolePage: React.FC = () => {
 
       {/* Prompt Match Owner to start 2nd innings once 1st innings completes */}
       {isRemoteMode &&
+        !activeInnings?.is_super_over &&
         activeInnings?.innings_number === 1 &&
         totals.isCompleted &&
         inningsCount < 2 &&
@@ -748,6 +1122,51 @@ export const ScoringConsolePage: React.FC = () => {
             </Button>
           </Card>
         )}
+
+      {/* Super Over Controls on Tied Chasing Innings or Between Super Over Halves */}
+      {canStartNewSuperOver && (
+        <Card className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-[#F59E0B]/40">
+          <div className="space-y-1">
+            <p className="text-sm font-semibold text-white">
+              {t.superOverLabel}: Match Tied ({totals.totalRuns}/{totals.wickets})
+            </p>
+            <p className="text-xs text-[#94A3B8]">
+              Initialize a 1-over, 2-wicket Super Over decider.
+            </p>
+          </div>
+          <Button
+            variant="primary"
+            size="md"
+            onClick={handleStartSuperOverFirstInnings}
+            disabled={startingInnings}
+          >
+            <Zap className="w-4 h-4" aria-hidden="true" />
+            <span>{startingInnings ? 'Starting...' : t.startSuperOverAction}</span>
+          </Button>
+        </Card>
+      )}
+
+      {isRemoteMode && needsSecondSuperOverInnings && selectedMatchIsOwned && (
+        <Card className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-[#F59E0B]/40">
+          <div className="space-y-1">
+            <p className="text-sm font-semibold text-white">
+              {t.superOverLabel} 1st Half Completed ({totals.totalRuns}/{totals.wickets})
+            </p>
+            <p className="text-xs text-[#94A3B8]">
+              Target for {t.superOverLabel} chase: {totals.totalRuns + 1} runs off 6 balls.
+            </p>
+          </div>
+          <Button
+            variant="primary"
+            size="md"
+            onClick={handleStartSuperOverSecondInnings}
+            disabled={startingInnings}
+          >
+            <Play className="w-4 h-4" aria-hidden="true" />
+            <span>{startingInnings ? 'Starting...' : `Start ${t.superOverLabel} 2nd Half`}</span>
+          </Button>
+        </Card>
+      )}
 
       {totals.isFreeHitNext && (!isConfigured || Boolean(activeInnings)) && (
         <div
@@ -793,7 +1212,12 @@ export const ScoringConsolePage: React.FC = () => {
                 <p className="text-xs text-[#94A3B8]">
                   {totals.isCompleted
                     ? `Innings Completed (${totals.completionReason.replace('_', ' ')})`
+                    : activeInnings?.is_super_over
+                    ? `${t.superOverLabel} · Round ${activeInnings.super_over_round ?? 1}`
                     : 'Innings Score'}
+                  {totals.isPowerplayActive ? (
+                    <span className="text-[#4ADE80] font-semibold"> · {t.powerplayActiveLabel}</span>
+                  ) : null}
                 </p>
                 <p className="text-lg font-bold text-white">
                   {isRemoteMode && selectedMatch
@@ -893,7 +1317,8 @@ export const ScoringConsolePage: React.FC = () => {
                   const eligible = canBowlerBowlOver(
                     combinedDeliveries,
                     p.id,
-                    totals.oversCompleted
+                    totals.oversCompleted,
+                    matchRules.allowNonConsecutiveBowler
                   );
                   return (
                     <option key={p.id} value={p.id} disabled={!eligible}>
@@ -904,6 +1329,186 @@ export const ScoringConsolePage: React.FC = () => {
               </select>
             </div>
           </Card>
+
+          {/* Impact Player Substitution Card (Remote Matches with Impact Rule Enabled) */}
+          {isRemoteMode && selectedMatch && matchRules.impactPlayerEnabled && (
+            <Card className="space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-white">
+                  <ArrowLeftRight className="w-4 h-4 text-[#22C55E]" aria-hidden="true" />
+                  <h2 className="text-sm font-semibold">{t.impactPlayerTitle}</h2>
+                </div>
+                <Button
+                  size="sm"
+                  variant={impactDrawerOpen ? 'ghost' : 'secondary'}
+                  onClick={() => setImpactDrawerOpen((prev) => !prev)}
+                  disabled={squadMembers.length === 0 || Boolean(activeInnings?.is_super_over)}
+                >
+                  {impactDrawerOpen ? 'Close' : 'Substitute'}
+                </Button>
+              </div>
+
+              {squadMembers.length === 0 ? (
+                <p className="text-xs text-[#94A3B8]">
+                  No squad nominations recorded for this match.
+                </p>
+              ) : (
+                <>
+                  {impactDrawerOpen && (
+                    <div className="rounded-xl bg-[#0B1324] border border-white/15 p-3 space-y-3">
+                      <div className="grid grid-cols-1 gap-2.5">
+                        <div>
+                          <label
+                            htmlFor="impact-team-select"
+                            className="block text-[11px] text-[#94A3B8] mb-1"
+                          >
+                            Team
+                          </label>
+                          <select
+                            id="impact-team-select"
+                            value={impactTeamId}
+                            onChange={(e) => {
+                              setImpactTeamId(e.target.value);
+                              setImpactOutId('');
+                              setImpactInId('');
+                            }}
+                            className="w-full min-h-[44px] rounded-lg bg-[#111C33] border border-white/15 px-2.5 text-xs text-white"
+                          >
+                            <option value={selectedMatch.team_a_id}>
+                              {selectedMatch.team_a?.name ?? 'Team A'}
+                            </option>
+                            <option value={selectedMatch.team_b_id}>
+                              {selectedMatch.team_b?.name ?? 'Team B'}
+                            </option>
+                          </select>
+                        </div>
+
+                        <div>
+                          <label
+                            htmlFor="impact-out-select"
+                            className="block text-[11px] text-[#94A3B8] mb-1"
+                          >
+                            Outgoing Playing XI Player
+                          </label>
+                          <select
+                            id="impact-out-select"
+                            value={impactOutId}
+                            onChange={(e) => setImpactOutId(e.target.value)}
+                            className="w-full min-h-[44px] rounded-lg bg-[#111C33] border border-white/15 px-2.5 text-xs text-white"
+                          >
+                            <option value="">Select outgoing player</option>
+                            {impactXiPlayers.map((p) => (
+                              <option key={p.id} value={p.id}>
+                                {p.full_name}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+
+                        <div>
+                          <label
+                            htmlFor="impact-in-select"
+                            className="block text-[11px] text-[#94A3B8] mb-1"
+                          >
+                            Incoming Impact Candidate
+                          </label>
+                          <select
+                            id="impact-in-select"
+                            value={impactInId}
+                            onChange={(e) => setImpactInId(e.target.value)}
+                            className="w-full min-h-[44px] rounded-lg bg-[#111C33] border border-white/15 px-2.5 text-xs text-white"
+                          >
+                            <option value="">Select Impact candidate</option>
+                            {impactCandidates.map((p) => (
+                              <option key={p.id} value={p.id}>
+                                {p.full_name}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+
+                        <div>
+                          <label
+                            htmlFor="impact-reason-input"
+                            className="block text-[11px] text-[#94A3B8] mb-1"
+                          >
+                            Reason / Note
+                          </label>
+                          <input
+                            id="impact-reason-input"
+                            type="text"
+                            value={impactReason}
+                            onChange={(e) => setImpactReason(e.target.value)}
+                            className="w-full min-h-[44px] rounded-lg bg-[#111C33] border border-white/15 px-3 text-xs text-white"
+                          />
+                        </div>
+                      </div>
+
+                      {impactValidation && !impactValidation.valid && impactOutId && impactInId && (
+                        <p className="text-xs text-[#FCA5A5]">
+                          {impactValidation.errors[0]}
+                        </p>
+                      )}
+
+                      <div className="flex items-center justify-between gap-2 text-[11px] text-[#94A3B8]">
+                        <span>
+                          Used: {impactValidation?.usedForTeam ?? 0}/{matchRules.maxImpactSubsPerTeam}
+                        </span>
+                        <Button
+                          size="md"
+                          variant="primary"
+                          disabled={submittingImpact || !impactValidation?.valid}
+                          onClick={handlePerformImpactSubstitution}
+                        >
+                          {submittingImpact ? 'Applying...' : 'Confirm Impact Sub'}
+                        </Button>
+                      </div>
+                    </div>
+                  )}
+
+                  {substitutions.length > 0 && (
+                    <ul className="divide-y divide-white/10 text-xs">
+                      {substitutions.map((sub) => (
+                        <li
+                          key={sub.id}
+                          className={`py-2 flex items-center justify-between gap-2 ${
+                            sub.is_voided ? 'opacity-55' : ''
+                          }`}
+                        >
+                          <div className="min-w-0 space-y-0.5">
+                            <p className={`text-[#CBD5E1] truncate ${sub.is_voided ? 'line-through' : ''}`}>
+                              {findPlayerName(sub.player_out_id)} →{' '}
+                              <strong className="text-[#4ADE80]">{findPlayerName(sub.player_in_id)}</strong>
+                            </p>
+                            {sub.is_voided && (
+                              <p className="text-[11px] text-[#FCA5A5]">
+                                Reversed: {sub.void_reason ?? 'Accidental sub voided'}
+                              </p>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <span className="font-mono text-[11px] text-[#94A3B8]">
+                              {sub.over_index}.{sub.legal_ball_count} ov
+                            </span>
+                            {!sub.is_voided && selectedMatch && (
+                              <button
+                                type="button"
+                                disabled={reversingSubId === sub.id}
+                                onClick={() => handleReverseImpactSubstitution(sub)}
+                                className="px-2 py-1 rounded-md border border-[#EF4444]/40 text-[11px] font-semibold text-[#FCA5A5] hover:bg-[#7F1D1D]/40 disabled:opacity-50"
+                              >
+                                {reversingSubId === sub.id ? '...' : t.reverseSubAction}
+                              </button>
+                            )}
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </>
+              )}
+            </Card>
+          )}
 
           {/* Current Over Strip */}
           <Card className="space-y-3">
@@ -1016,6 +1621,7 @@ export const ScoringConsolePage: React.FC = () => {
                     onClick={() => {
                       setExtraPanel(extraPanel === item.id ? null : item.id);
                       setExtraRunsInput(item.defaultRuns);
+                      setNoBallSubType('none');
                     }}
                   >
                     {item.label}
@@ -1028,6 +1634,8 @@ export const ScoringConsolePage: React.FC = () => {
                   onClick={() => {
                     setWicketType(totals.isFreeHitNext ? 'run_out' : 'caught');
                     setDismissedSide('striker');
+                    setDismissedEnd('striker_end');
+                    setRunOutRuns(0);
                     setNextBatterId(availableReplacementBatters[0]?.id ?? '');
                     setWicketModalOpen((prev) => !prev);
                   }}
@@ -1043,39 +1651,74 @@ export const ScoringConsolePage: React.FC = () => {
                 <p className="text-xs font-semibold text-white">
                   Configure {extraPanel.replace('_', ' ').toUpperCase()} Runs
                 </p>
+
+                {extraPanel === 'no_ball' && (
+                  <div className="flex flex-wrap gap-2">
+                    {(
+                      [
+                        { id: 'none', label: 'No-Ball (Penalty / Bat)' },
+                        { id: 'bye', label: 'No-Ball + Bye' },
+                        { id: 'leg_bye', label: 'No-Ball + Leg-Bye' },
+                      ] as const
+                    ).map((mode) => (
+                      <Button
+                        key={mode.id}
+                        size="sm"
+                        variant={noBallSubType === mode.id ? 'primary' : 'secondary'}
+                        onClick={() => {
+                          setNoBallSubType(mode.id);
+                          setExtraRunsInput(mode.id === 'none' ? 1 : 2);
+                        }}
+                      >
+                        {mode.label}
+                      </Button>
+                    ))}
+                  </div>
+                )}
+
                 <div className="flex flex-wrap gap-2">
-                  {(extraPanel === 'penalty' ? [5] : [1, 2, 3, 4, 5]).map((val) => (
-                    <Button
-                      key={val}
-                      size="sm"
-                      variant={extraRunsInput === val ? 'primary' : 'secondary'}
-                      onClick={() => setExtraRunsInput(val)}
-                    >
-                      {extraPanel === 'wide' || extraPanel === 'no_ball'
-                        ? val === 1
-                          ? '1 (Penalty only)'
-                          : `1 + ${val - 1} run${val > 2 ? 's' : ''}`
-                        : `${val} run${val > 1 ? 's' : ''}`}
-                    </Button>
-                  ))}
+                  {(extraPanel === 'penalty' ? [5] : [1, 2, 3, 4, 5]).map((val) => {
+                    const isSubByeMode = extraPanel === 'no_ball' && noBallSubType !== 'none';
+                    return (
+                      <Button
+                        key={val}
+                        size="sm"
+                        variant={extraRunsInput === val ? 'primary' : 'secondary'}
+                        disabled={isSubByeMode && val === 1}
+                        onClick={() => setExtraRunsInput(val)}
+                      >
+                        {isSubByeMode
+                          ? `1 NB + ${val - 1} ${noBallSubType === 'bye' ? 'B' : 'LB'}`
+                          : extraPanel === 'wide' || extraPanel === 'no_ball'
+                          ? val === 1
+                            ? '1 (Penalty only)'
+                            : `1 + ${val - 1} run${val > 2 ? 's' : ''}`
+                          : `${val} run${val > 1 ? 's' : ''}`}
+                      </Button>
+                    );
+                  })}
                 </div>
-                <div className="flex gap-2">
+                <div className="flex flex-wrap gap-2">
                   <Button
                     variant="primary"
                     size="md"
-                    onClick={() =>
+                    onClick={() => {
+                      const isSubByeMode = extraPanel === 'no_ball' && noBallSubType !== 'none';
+                      const subRuns = isSubByeMode ? Math.max(1, extraRunsInput - 1) : 0;
                       commitScoringEvent({
                         batRuns: 0,
-                        extras: extraRunsInput,
+                        extras: isSubByeMode ? 1 : extraRunsInput,
                         extraType: extraPanel,
+                        subExtraType: isSubByeMode ? noBallSubType : 'none',
+                        subExtras: subRuns,
                         wicketType: 'none',
                         dismissedPlayerId: null,
-                      })
-                    }
+                      });
+                    }}
                   >
                     Confirm Extra
                   </Button>
-                  {extraPanel === 'no_ball' && (
+                  {extraPanel === 'no_ball' && noBallSubType === 'none' && (
                     <Button
                       variant="secondary"
                       size="md"
@@ -1111,15 +1754,25 @@ export const ScoringConsolePage: React.FC = () => {
                     <select
                       id="wicket-type-select"
                       value={wicketType}
-                      onChange={(e) => setWicketType(e.target.value as WicketType)}
+                      onChange={(e) => {
+                        const nextW = e.target.value as WicketType;
+                        setWicketType(nextW);
+                        if (nextW !== 'run_out' && nextW !== 'retired_hurt' && nextW !== 'retired_out') {
+                          setDismissedSide('striker');
+                        }
+                      }}
                       className="w-full min-h-[44px] rounded-lg bg-[#111C33] border border-white/15 px-2.5 text-xs text-white"
                     >
                       {WICKET_OPTIONS.map((opt) => {
                         const blockedOnFreeHit =
                           totals.isFreeHitNext && BOWLER_CREDITED_WICKETS.has(opt.value);
+                        const labelText =
+                          opt.value === 'retired_hurt'
+                            ? 'Retired Hurt (Can return)'
+                            : opt.label;
                         return (
                           <option key={opt.value} value={opt.value} disabled={blockedOnFreeHit}>
-                            {opt.label} {blockedOnFreeHit ? '(Free Hit)' : ''}
+                            {labelText} {blockedOnFreeHit ? '(Free Hit)' : ''}
                           </option>
                         );
                       })}
@@ -1164,6 +1817,7 @@ export const ScoringConsolePage: React.FC = () => {
                         availableReplacementBatters.map((p) => (
                           <option key={p.id} value={p.id}>
                             {p.name}
+                            {totals.batters[p.id]?.isRetiredHurt ? ' (Retired Hurt — Return)' : ''}
                           </option>
                         ))
                       )}
@@ -1171,17 +1825,64 @@ export const ScoringConsolePage: React.FC = () => {
                   </div>
                 </div>
 
+                {wicketType === 'run_out' && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                    <div>
+                      <label htmlFor="runout-end-select" className="block text-[11px] text-[#94A3B8] mb-1">
+                        {t.runOutEndLabel}
+                      </label>
+                      <select
+                        id="runout-end-select"
+                        value={dismissedEnd}
+                        onChange={(e) =>
+                          setDismissedEnd(
+                            e.target.value === 'non_striker_end'
+                              ? 'non_striker_end'
+                              : 'striker_end'
+                          )
+                        }
+                        className="w-full min-h-[44px] rounded-lg bg-[#111C33] border border-white/15 px-2.5 text-xs text-white"
+                      >
+                        <option value="striker_end">{t.strikerEndLabel}</option>
+                        <option value="non_striker_end">{t.nonStrikerEndLabel}</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label htmlFor="runout-runs-select" className="block text-[11px] text-[#94A3B8] mb-1">
+                        Completed Runs Before Run-Out
+                      </label>
+                      <div id="runout-runs-select" className="flex gap-2">
+                        {[0, 1, 2, 3].map((r) => (
+                          <button
+                            key={r}
+                            type="button"
+                            onClick={() => setRunOutRuns(r)}
+                            className={`min-h-[44px] flex-1 rounded-lg text-xs font-mono font-bold border ${
+                              runOutRuns === r
+                                ? 'bg-[#15803D] border-[#22C55E] text-white'
+                                : 'bg-[#111C33] border-white/15 text-[#CBD5E1]'
+                            }`}
+                          >
+                            {r}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
                 <div className="flex gap-2">
                   <Button
                     variant="danger"
                     size="md"
                     onClick={() =>
                       commitScoringEvent({
-                        batRuns: 0,
+                        batRuns: wicketType === 'run_out' ? runOutRuns : 0,
                         extras: 0,
                         extraType: 'none',
                         wicketType,
                         dismissedPlayerId: dismissedSide === 'striker' ? strikerId : nonStrikerId,
+                        dismissedEnd: wicketType === 'run_out' ? dismissedEnd : null,
                         replacementBatterId: nextBatterId || undefined,
                       })
                     }
@@ -1224,6 +1925,86 @@ export const ScoringConsolePage: React.FC = () => {
               )}
             </div>
           </Card>
+
+          {/* Quick-Mark Highlight Moments & Replay Capability Notice (Section E) */}
+          {(() => {
+            const visibleHighlights = sortHighlightsChronological(
+              isRemoteMode ? highlights : localHighlights
+            );
+            return (
+              <Card className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-white">
+                    <Sparkles className="w-4 h-4 text-[#FBBF24]" aria-hidden="true" />
+                    <h2 className="text-sm font-semibold">{t.markHighlightLabel}</h2>
+                  </div>
+                  <span className="font-mono text-[11px] text-[#94A3B8]">
+                    {visibleHighlights.length} marked
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
+                  {(
+                    ['four', 'six', 'wicket', 'great_catch', 'run_out', 'custom'] as const
+                  ).map((cat) => (
+                    <button
+                      key={cat}
+                      type="button"
+                      disabled={savingHighlight}
+                      onClick={() => handleQuickMarkHighlight(cat)}
+                      className="min-h-[40px] px-2.5 rounded-xl bg-[#0B1324] hover:bg-[#172542] border border-white/15 text-xs font-semibold text-white flex items-center justify-center gap-1 disabled:opacity-50"
+                    >
+                      <Bookmark className="w-3.5 h-3.5 text-[#FBBF24]" aria-hidden="true" />
+                      <span>{HIGHLIGHT_CATEGORY_LABELS[cat].shortTag}</span>
+                    </button>
+                  ))}
+                </div>
+
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    type="text"
+                    maxLength={120}
+                    value={customHighlightTitle}
+                    onChange={(e) => setCustomHighlightTitle(e.target.value)}
+                    placeholder="Optional custom moment note (then tap KEY)..."
+                    className="flex-1 min-h-[40px] rounded-xl bg-[#0B1324] border border-white/15 px-3 text-xs text-white"
+                  />
+                </div>
+
+                <p className="text-[11px] text-[#94A3B8] leading-relaxed">
+                  {NO_EXTERNAL_REPLAY_CAPABILITY.supportsInstantReplay
+                    ? 'External encoder replay enabled.'
+                    : t.replayCapabilityNote}
+                </p>
+
+                {visibleHighlights.length > 0 && (
+                  <ul className="divide-y divide-white/10 text-xs max-h-48 overflow-y-auto">
+                    {visibleHighlights
+                      .slice()
+                      .reverse()
+                      .map((hl) => (
+                        <li key={hl.id} className="py-2 flex items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <span className="font-mono font-bold text-[#FBBF24] mr-2">
+                              {hl.over_index}.{hl.legal_ball_count}
+                            </span>
+                            <span className="text-white font-medium">{hl.title}</span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleVoidHighlight(hl.id)}
+                            aria-label={`Remove highlight ${hl.title}`}
+                            className="p-1.5 rounded-lg text-[#94A3B8] hover:text-[#FCA5A5] shrink-0"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                          </button>
+                        </li>
+                      ))}
+                  </ul>
+                )}
+              </Card>
+            );
+          })()}
 
           {/* Scoring Event & Audit History */}
           <Card className="space-y-3">

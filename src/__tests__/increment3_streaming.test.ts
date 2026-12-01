@@ -77,6 +77,10 @@ describe('Increment 3: Per-Owner Facebook Page Streaming, Dual-RTMPS Guidance & 
       path.resolve(process.cwd(), 'src/pages/AdminDashboardPage.tsx'),
       'utf8'
     );
+    const studioPanelSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/components/stream/BroadcastStudioPanel.tsx'),
+      'utf8'
+    );
     const livePlayerSrc = fs.readFileSync(
       path.resolve(process.cwd(), 'src/components/stream/YouTubeLivePlayer.tsx'),
       'utf8'
@@ -87,9 +91,10 @@ describe('Increment 3: Per-Owner Facebook Page Streaming, Dual-RTMPS Guidance & 
     expect(streamServiceSrc).not.toContain('ingest_url');
     expect(streamServiceSrc).not.toMatch(/console\.(log|info|debug)/);
 
-    expect(adminPageSrc).toContain('stream-facebook-page-name');
-    expect(adminPageSrc).toContain('DUAL_RTMPS_ENCODER_GUIDE');
-    expect(adminPageSrc).toContain('docs/META_OAUTH_PLAN.md');
+    expect(adminPageSrc).toContain('BroadcastStudioPanel');
+    expect(studioPanelSrc).toContain('stream-facebook-page-name');
+    expect(studioPanelSrc).toContain('DUAL_RTMPS_ENCODER_GUIDE');
+    expect(studioPanelSrc).toContain('docs/META_OAUTH_PLAN.md');
 
     expect(livePlayerSrc).toContain('facebookPageName');
   });

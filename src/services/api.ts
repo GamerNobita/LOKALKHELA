@@ -15,11 +15,11 @@ import {
 } from '../types/database';
 
 const MATCH_SELECT_FIELDS = `
-  id, tournament_id, owner_id, title, format_label, overs_limit, players_per_side,
+  id, tournament_id, owner_id, title, format_label, match_format, overs_limit, players_per_side,
   team_a_id, team_b_id, venue, scheduled_at, status, toss_winner_team_id,
-  toss_decision, is_public, version,
-  team_a:teams!matches_team_a_id_fkey(id, name, short_name, city, logo_url, primary_color, created_at),
-  team_b:teams!matches_team_b_id_fkey(id, name, short_name, city, logo_url, primary_color, created_at),
+  toss_decision, rules_config, is_public, version,
+  team_a:teams!matches_team_a_id_fkey(id, name, short_name, city, logo_url, primary_color, description, created_by, created_at),
+  team_b:teams!matches_team_b_id_fkey(id, name, short_name, city, logo_url, primary_color, description, created_by, created_at),
   tournament:tournaments(id, name, slug, format_label, default_overs_limit, default_players_per_side, season_label, is_public)
 `;
 
@@ -143,12 +143,16 @@ export async function createMatch(input: CreateMatchInput): Promise<MatchRow> {
       tournament_id: parsed.tournament_id ?? null,
       title: parsed.title,
       format_label: parsed.format_label,
+      match_format: parsed.match_format,
       overs_limit: parsed.overs_limit,
       players_per_side: parsed.players_per_side,
       team_a_id: parsed.team_a_id,
       team_b_id: parsed.team_b_id,
       venue: parsed.venue,
       scheduled_at: parsed.scheduled_at,
+      toss_winner_team_id: parsed.toss_winner_team_id ?? null,
+      toss_decision: parsed.toss_decision ?? null,
+      rules_config: parsed.rules_config ?? {},
       is_public: parsed.is_public,
     })
     .select(MATCH_SELECT_FIELDS)
@@ -165,6 +169,8 @@ export async function updateMatchOwnerSettings(
     scheduled_at?: string;
     overs_limit?: number;
     players_per_side?: number;
+    match_format?: MatchRow['match_format'];
+    rules_config?: MatchRow['rules_config'];
     status?: MatchRow['status'];
     toss_winner_team_id?: string | null;
     toss_decision?: 'bat' | 'bowl' | null;
@@ -272,7 +278,14 @@ export interface ScoreEventAuditRow {
   match_id: string;
   innings_id: string;
   delivery_id: string | null;
-  event_type: 'commit' | 'void' | 'correct' | 'innings_complete' | 'match_complete';
+  event_type:
+    | 'commit'
+    | 'void'
+    | 'correct'
+    | 'innings_complete'
+    | 'match_complete'
+    | 'substitution'
+    | 'super_over';
   reason: string | null;
   actor_id: string;
   created_at: string;

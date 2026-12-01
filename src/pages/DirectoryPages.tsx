@@ -23,6 +23,15 @@ import { Skeleton } from '../components/ui/Skeleton';
 import { MatchSummaryCard } from '../components/cricket/MatchSummaryCard';
 import { PageMetadata } from '../components/seo/PageMetadata';
 
+function formatPlayingRole(role?: PlayerRow['playing_role']): string | null {
+  if (!role) return null;
+  if (role === 'all_rounder') return 'All-Rounder';
+  if (role === 'wicket_keeper') return 'Wicket-Keeper';
+  if (role === 'batter') return 'Batter';
+  if (role === 'bowler') return 'Bowler';
+  return null;
+}
+
 export const TournamentsPage: React.FC = () => {
   const { t } = useLanguage();
   const [tournaments, setTournaments] = useState<TournamentRow[]>([]);
@@ -280,7 +289,15 @@ export const TeamsPage: React.FC = () => {
         canonicalPath="/teams"
       />
 
-      <h1 className="font-display text-3xl sm:text-4xl font-bold text-white">{t.teams}</h1>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="font-display text-3xl sm:text-4xl font-bold text-white">{t.teams}</h1>
+        <Link
+          to="/admin"
+          className="inline-flex items-center justify-center min-h-[44px] px-4 rounded-xl bg-[#15803D] hover:bg-[#166534] text-xs sm:text-sm font-semibold text-white whitespace-nowrap"
+        >
+          {t.manageTeamsAction}
+        </Link>
+      </div>
       {isSampleData && (
         <SampleNotice title={t.sampleBannerTitle} description={t.sampleBannerDesc} />
       )}
@@ -298,9 +315,18 @@ export const TeamsPage: React.FC = () => {
           {teams.map((team) => (
             <Link key={team.id} to={`/teams/${team.id}`} className="block group">
               <Card interactive className="space-y-2 h-full">
-                <div className="w-10 h-10 rounded-xl bg-[#172542] border border-white/10 flex items-center justify-center font-bold text-sm text-white">
-                  {team.short_name}
-                </div>
+                {team.logo_url ? (
+                  <img
+                    src={team.logo_url}
+                    alt={`${team.name} logo`}
+                    referrerPolicy="no-referrer"
+                    className="w-10 h-10 rounded-xl object-cover border border-white/10"
+                  />
+                ) : (
+                  <div className="w-10 h-10 rounded-xl bg-[#172542] border border-white/10 flex items-center justify-center font-bold text-sm text-white">
+                    {team.short_name}
+                  </div>
+                )}
                 <h2 className="text-base font-bold text-white group-hover:text-[#4ADE80]">
                   {team.name}
                 </h2>
@@ -376,12 +402,24 @@ export const TeamProfilePage: React.FC = () => {
       )}
 
       <Card className="flex items-center gap-4">
-        <div className="w-14 h-14 rounded-2xl bg-[#172542] border border-white/10 flex items-center justify-center font-display text-2xl font-bold text-white shrink-0">
-          {team.short_name}
-        </div>
-        <div>
+        {team.logo_url ? (
+          <img
+            src={team.logo_url}
+            alt={`${team.name} logo`}
+            referrerPolicy="no-referrer"
+            className="w-14 h-14 rounded-2xl object-cover border border-white/10 shrink-0"
+          />
+        ) : (
+          <div className="w-14 h-14 rounded-2xl bg-[#172542] border border-white/10 flex items-center justify-center font-display text-2xl font-bold text-white shrink-0">
+            {team.short_name}
+          </div>
+        )}
+        <div className="space-y-0.5 min-w-0">
           <h1 className="font-display text-3xl font-bold text-white">{team.name}</h1>
           <p className="text-xs sm:text-sm text-[#94A3B8]">{team.city || 'Community Club'}</p>
+          {team.description ? (
+            <p className="text-xs text-[#CBD5E1] pt-1">{team.description}</p>
+          ) : null}
         </div>
       </Card>
 
@@ -394,25 +432,43 @@ export const TeamProfilePage: React.FC = () => {
           <p className="text-xs text-[#94A3B8]">No active players registered in this squad yet.</p>
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-            {roster.map((p) => (
-              <Link
-                key={p.id}
-                to={`/players/${p.id}`}
-                className="rounded-xl bg-[#0B1324] border border-white/10 hover:border-[#22C55E]/50 p-3 flex items-center justify-between gap-3 transition-colors"
-              >
-                <div>
-                  <p className="text-sm font-semibold text-white">{p.full_name}</p>
-                  <p className="text-[11px] text-[#94A3B8]">
-                    {[p.batting_style, p.bowling_style].filter(Boolean).join(' · ') || 'Squad Player'}
-                  </p>
-                </div>
-                {p.jersey_number !== null && (
-                  <span className="font-mono text-xs text-[#22C55E] font-bold">
-                    #{p.jersey_number}
-                  </span>
-                )}
-              </Link>
-            ))}
+            {roster.map((p) => {
+              const roleLabel = formatPlayingRole(p.playing_role);
+              return (
+                <Link
+                  key={p.id}
+                  to={`/players/${p.id}`}
+                  className="rounded-xl bg-[#0B1324] border border-white/10 hover:border-[#22C55E]/50 p-3 flex items-center justify-between gap-3 transition-colors"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    {p.photo_url ? (
+                      <img
+                        src={p.photo_url}
+                        alt={p.full_name}
+                        referrerPolicy="no-referrer"
+                        className="w-9 h-9 rounded-lg object-cover border border-white/10 shrink-0"
+                      />
+                    ) : (
+                      <div className="w-9 h-9 rounded-lg bg-[#172542] border border-white/10 flex items-center justify-center shrink-0">
+                        <User className="w-4 h-4 text-[#22C55E]" aria-hidden="true" />
+                      </div>
+                    )}
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold text-white truncate">{p.full_name}</p>
+                      <p className="text-[11px] text-[#94A3B8] truncate">
+                        {[roleLabel, p.batting_style, p.bowling_style].filter(Boolean).join(' · ') ||
+                          'Squad Player'}
+                      </p>
+                    </div>
+                  </div>
+                  {p.jersey_number !== null && (
+                    <span className="font-mono text-xs text-[#22C55E] font-bold shrink-0">
+                      #{p.jersey_number}
+                    </span>
+                  )}
+                </Link>
+              );
+            })}
           </div>
         )}
       </Card>
@@ -508,28 +564,42 @@ export const PlayersPage: React.FC = () => {
         <Card className="text-sm text-[#94A3B8]">No players match your search.</Card>
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-          {players.map((p) => (
-            <Link key={p.id} to={`/players/${p.id}`} className="block group">
-              <Card interactive className="flex items-center justify-between gap-3">
-                <div className="flex items-center gap-3 min-w-0">
-                  <div className="w-10 h-10 rounded-xl bg-[#172542] border border-white/10 flex items-center justify-center shrink-0">
-                    <User className="w-5 h-5 text-[#22C55E]" aria-hidden="true" />
+          {players.map((p) => {
+            const roleLabel = formatPlayingRole(p.playing_role);
+            return (
+              <Link key={p.id} to={`/players/${p.id}`} className="block group">
+                <Card interactive className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    {p.photo_url ? (
+                      <img
+                        src={p.photo_url}
+                        alt={p.full_name}
+                        referrerPolicy="no-referrer"
+                        className="w-10 h-10 rounded-xl object-cover border border-white/10 shrink-0"
+                      />
+                    ) : (
+                      <div className="w-10 h-10 rounded-xl bg-[#172542] border border-white/10 flex items-center justify-center shrink-0">
+                        <User className="w-5 h-5 text-[#22C55E]" aria-hidden="true" />
+                      </div>
+                    )}
+                    <div className="min-w-0">
+                      <p className="text-sm font-bold text-white group-hover:text-[#4ADE80] truncate">
+                        {p.full_name}
+                      </p>
+                      <p className="text-xs text-[#94A3B8] truncate">
+                        {[p.teamName, roleLabel].filter(Boolean).join(' · ')}
+                      </p>
+                    </div>
                   </div>
-                  <div className="min-w-0">
-                    <p className="text-sm font-bold text-white group-hover:text-[#4ADE80] truncate">
-                      {p.full_name}
-                    </p>
-                    <p className="text-xs text-[#94A3B8] truncate">{p.teamName}</p>
-                  </div>
-                </div>
-                {p.jersey_number !== null && (
-                  <span className="font-mono text-xs text-[#22C55E] font-bold shrink-0">
-                    #{p.jersey_number}
-                  </span>
-                )}
-              </Card>
-            </Link>
-          ))}
+                  {p.jersey_number !== null && (
+                    <span className="font-mono text-xs text-[#22C55E] font-bold shrink-0">
+                      #{p.jersey_number}
+                    </span>
+                  )}
+                </Card>
+              </Link>
+            );
+          })}
         </div>
       )}
     </div>
@@ -596,24 +666,41 @@ export const PlayerProfilePage: React.FC = () => {
       )}
 
       <Card className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div className="space-y-1">
-          <h1 className="font-display text-3xl sm:text-4xl font-bold text-white">
-            {player.full_name}
-          </h1>
-          <p className="text-xs sm:text-sm text-[#94A3B8]">
-            {team ? (
-              <Link to={`/teams/${team.id}`} className="text-[#22C55E] hover:underline">
-                {team.name}
-              </Link>
-            ) : (
-              'Unassigned'
-            )}{' '}
-            {player.batting_style ? `· ${player.batting_style}` : ''}
-            {player.bowling_style ? ` · ${player.bowling_style}` : ''}
-          </p>
+        <div className="flex items-center gap-4 min-w-0">
+          {player.photo_url ? (
+            <img
+              src={player.photo_url}
+              alt={player.full_name}
+              referrerPolicy="no-referrer"
+              className="w-14 h-14 rounded-2xl object-cover border border-white/10 shrink-0"
+            />
+          ) : (
+            <div className="w-14 h-14 rounded-2xl bg-[#172542] border border-white/10 flex items-center justify-center shrink-0">
+              <User className="w-7 h-7 text-[#22C55E]" aria-hidden="true" />
+            </div>
+          )}
+          <div className="space-y-1 min-w-0">
+            <h1 className="font-display text-3xl sm:text-4xl font-bold text-white truncate">
+              {player.full_name}
+            </h1>
+            <p className="text-xs sm:text-sm text-[#94A3B8]">
+              {team ? (
+                <Link to={`/teams/${team.id}`} className="text-[#22C55E] hover:underline">
+                  {team.name}
+                </Link>
+              ) : (
+                'Unassigned'
+              )}
+              {formatPlayingRole(player.playing_role)
+                ? ` · ${formatPlayingRole(player.playing_role)}`
+                : ''}
+              {player.batting_style ? ` · ${player.batting_style}` : ''}
+              {player.bowling_style ? ` · ${player.bowling_style}` : ''}
+            </p>
+          </div>
         </div>
         {player.jersey_number !== null && (
-          <div className="font-mono text-2xl font-bold text-[#22C55E]">
+          <div className="font-mono text-2xl font-bold text-[#22C55E] shrink-0">
             #{player.jersey_number}
           </div>
         )}

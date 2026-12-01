@@ -4,10 +4,16 @@ import {
   sanitizePublicWatchUrl,
   STREAM_QUALITY_PROFILES,
   StreamSessionInputSchema,
+  type BroadcastMetadata,
+  type CodecPreference,
   type QualityProfileId,
+  type StreamFpsOption,
   type StreamSessionFormInput,
   type StreamStatus,
+  type VideoCodecId,
+  type WorkflowMode,
 } from '../lib/streaming';
+import { resolveRecommendedCodec } from '../lib/broadcastCamera';
 
 import {
   OverlayConfigSchema,
@@ -22,6 +28,9 @@ export interface StreamSessionDbRow {
   facebook_live_url: string | null;
   status: StreamStatus;
   selected_quality_profile: QualityProfileId;
+  codec_preference?: CodecPreference;
+  workflow_mode?: WorkflowMode;
+  broadcast_metadata?: Partial<BroadcastMetadata> | null;
   broadcast_notes: string | null;
   overlay_config: Partial<OverlayConfig> | null;
   started_at: string | null;
@@ -37,45 +46,79 @@ export interface StreamDestinationDbRow {
   facebook_page_name: string | null;
   public_watch_url: string | null;
   target_bitrate_kbps: number;
+  target_fps?: StreamFpsOption;
+  preferred_codec?: VideoCodecId;
   is_enabled: boolean;
+}
+
+export interface StreamSessionEventRow {
+  id: string;
+  stream_session_id: string;
+  match_id: string;
+  event_type: 'configured' | 'started' | 'stopped' | 'reconnected' | 'profile_changed' | 'ended';
+  quality_profile: QualityProfileId;
+  codec_used: VideoCodecId;
+  target_bitrate_kbps: number;
+  target_fps: StreamFpsOption;
+  workflow_mode: WorkflowMode;
+  notes: string | null;
+  actor_id: string;
+  created_at: string;
 }
 
 export interface MatchStreamBundle {
   session: StreamSessionDbRow | null;
   destinations: StreamDestinationDbRow[];
+  events?: StreamSessionEventRow[];
 }
 
+const SESSION_SELECT_COLUMNS =
+  'id, match_id, youtube_video_id, youtube_watch_url, facebook_live_url, status, selected_quality_profile, codec_preference, workflow_mode, broadcast_metadata, broadcast_notes, overlay_config, started_at, ended_at, updated_at';
+
+const DESTINATION_SELECT_COLUMNS =
+  'id, stream_session_id, platform, destination_label, facebook_page_name, public_watch_url, target_bitrate_kbps, target_fps, preferred_codec, is_enabled';
+
 export async function fetchMatchStreamBundle(
-  matchId: string
+  matchId: string,
+  includeEvents = false
 ): Promise<MatchStreamBundle> {
   if (!isSupabaseConfigured || !supabase) {
-    return { session: null, destinations: [] };
+    return { session: null, destinations: [], events: [] };
   }
 
   const { data: sessionRow, error: sErr } = await supabase
     .from('stream_sessions')
-    .select(
-      'id, match_id, youtube_video_id, youtube_watch_url, facebook_live_url, status, selected_quality_profile, broadcast_notes, overlay_config, started_at, ended_at, updated_at'
-    )
+    .select(SESSION_SELECT_COLUMNS)
     .eq('match_id', matchId)
     .maybeSingle();
 
   if (sErr) throw new Error(sErr.message);
-  if (!sessionRow) return { session: null, destinations: [] };
+  if (!sessionRow) return { session: null, destinations: [], events: [] };
 
   const session = sessionRow as StreamSessionDbRow;
-  const { data: destRows, error: dErr } = await supabase
-    .from('stream_destinations')
-    .select(
-      'id, stream_session_id, platform, destination_label, facebook_page_name, public_watch_url, target_bitrate_kbps, is_enabled'
-    )
-    .eq('stream_session_id', session.id);
+  const [{ data: destRows, error: dErr }, eventsRes] = await Promise.all([
+    supabase
+      .from('stream_destinations')
+      .select(DESTINATION_SELECT_COLUMNS)
+      .eq('stream_session_id', session.id),
+    includeEvents
+      ? supabase
+          .from('stream_session_events')
+          .select(
+            'id, stream_session_id, match_id, event_type, quality_profile, codec_used, target_bitrate_kbps, target_fps, workflow_mode, notes, actor_id, created_at'
+          )
+          .eq('match_id', matchId)
+          .order('created_at', { ascending: false })
+          .limit(20)
+      : Promise.resolve({ data: [], error: null }),
+  ]);
 
   if (dErr) throw new Error(dErr.message);
 
   return {
     session,
     destinations: (destRows ?? []) as StreamDestinationDbRow[],
+    events: (eventsRes.data ?? []) as StreamSessionEventRow[],
   };
 }
 
@@ -106,6 +149,26 @@ export async function saveMatchStreamSession(
   const facebookPageName = parsed.facebookPageName?.trim() || null;
   const nowIso = new Date().toISOString();
 
+  const spec = STREAM_QUALITY_PROFILES[parsed.selectedQualityProfile];
+  const targetFps: StreamFpsOption = parsed.broadcastMetadata?.targetFps ?? 30;
+  const targetBitrateKbps =
+    parsed.broadcastMetadata?.targetBitrateKbps ?? spec.recommendedVideoBitrateKbps;
+
+  const codecResolution = resolveRecommendedCodec({
+    preference: parsed.codecPreference,
+    enableYouTube: parsed.enableYouTubeDestination,
+    enableFacebook: parsed.enableFacebookDestination,
+  });
+
+  const safeMetadata: BroadcastMetadata = {
+    targetFps,
+    targetBitrateKbps,
+    selectedCodec: codecResolution.selectedCodec,
+    orientation: parsed.broadcastMetadata?.orientation ?? 'landscape',
+    testedUploadMbps: parsed.broadcastMetadata?.testedUploadMbps ?? null,
+    encoderAppLabel: parsed.broadcastMetadata?.encoderAppLabel,
+  };
+
   const { data: savedSession, error: upsertErr } = await supabase
     .from('stream_sessions')
     .upsert(
@@ -116,6 +179,9 @@ export async function saveMatchStreamSession(
         facebook_live_url: facebookLiveUrl,
         status: parsed.status,
         selected_quality_profile: parsed.selectedQualityProfile,
+        codec_preference: parsed.codecPreference,
+        workflow_mode: parsed.workflowMode,
+        broadcast_metadata: safeMetadata,
         broadcast_notes: parsed.broadcastNotes || null,
         started_at: parsed.status === 'live' ? nowIso : null,
         ended_at: parsed.status === 'ended' ? nowIso : null,
@@ -123,14 +189,11 @@ export async function saveMatchStreamSession(
       },
       { onConflict: 'match_id' }
     )
-    .select(
-      'id, match_id, youtube_video_id, youtube_watch_url, facebook_live_url, status, selected_quality_profile, broadcast_notes, overlay_config, started_at, ended_at, updated_at'
-    )
+    .select(SESSION_SELECT_COLUMNS)
     .single();
 
   if (upsertErr) throw new Error(upsertErr.message);
   const session = savedSession as StreamSessionDbRow;
-  const spec = STREAM_QUALITY_PROFILES[parsed.selectedQualityProfile];
 
   const destinationRows = [
     {
@@ -139,7 +202,9 @@ export async function saveMatchStreamSession(
       destination_label: `YouTube Live (${parsed.selectedQualityProfile})`,
       facebook_page_name: null,
       public_watch_url: youtubeWatchUrl,
-      target_bitrate_kbps: spec.recommendedVideoBitrateKbps,
+      target_bitrate_kbps: targetBitrateKbps,
+      target_fps: targetFps,
+      preferred_codec: codecResolution.selectedCodec,
       is_enabled: parsed.enableYouTubeDestination && Boolean(youtubeVideoId),
     },
     {
@@ -150,7 +215,9 @@ export async function saveMatchStreamSession(
         : `Owner Facebook Page (${parsed.selectedQualityProfile})`,
       facebook_page_name: facebookPageName,
       public_watch_url: facebookLiveUrl,
-      target_bitrate_kbps: spec.recommendedVideoBitrateKbps,
+      target_bitrate_kbps: targetBitrateKbps,
+      target_fps: targetFps,
+      preferred_codec: 'h264' as const,
       is_enabled: parsed.enableFacebookDestination && Boolean(facebookLiveUrl),
     },
   ];
@@ -158,11 +225,33 @@ export async function saveMatchStreamSession(
   const { data: savedDest, error: destErr } = await supabase
     .from('stream_destinations')
     .upsert(destinationRows, { onConflict: 'stream_session_id,platform' })
-    .select(
-      'id, stream_session_id, platform, destination_label, facebook_page_name, public_watch_url, target_bitrate_kbps, is_enabled'
-    );
+    .select(DESTINATION_SELECT_COLUMNS);
 
   if (destErr) throw new Error(destErr.message);
+
+  if (actorUserId) {
+    const eventType: StreamSessionEventRow['event_type'] =
+      parsed.status === 'live'
+        ? 'started'
+        : parsed.status === 'ended'
+        ? 'ended'
+        : parsed.status === 'unavailable'
+        ? 'stopped'
+        : 'configured';
+
+    await supabase.from('stream_session_events').insert({
+      stream_session_id: session.id,
+      match_id: parsed.matchId,
+      event_type: eventType,
+      quality_profile: parsed.selectedQualityProfile,
+      codec_used: codecResolution.selectedCodec,
+      target_bitrate_kbps: targetBitrateKbps,
+      target_fps: targetFps,
+      workflow_mode: parsed.workflowMode,
+      notes: parsed.broadcastNotes || codecResolution.reason,
+      actor_id: actorUserId,
+    });
+  }
 
   return {
     session,
@@ -197,9 +286,7 @@ export async function saveMatchOverlayConfig(
         updated_by: actorUserId ?? null,
       })
       .eq('id', existing.id)
-      .select(
-        'id, match_id, youtube_video_id, youtube_watch_url, facebook_live_url, status, selected_quality_profile, broadcast_notes, overlay_config, started_at, ended_at, updated_at'
-      )
+      .select(SESSION_SELECT_COLUMNS)
       .single();
 
     if (updateErr) throw new Error(updateErr.message);
@@ -215,9 +302,7 @@ export async function saveMatchOverlayConfig(
       overlay_config: parsedConfig,
       updated_by: actorUserId ?? null,
     })
-    .select(
-      'id, match_id, youtube_video_id, youtube_watch_url, facebook_live_url, status, selected_quality_profile, broadcast_notes, overlay_config, started_at, ended_at, updated_at'
-    )
+    .select(SESSION_SELECT_COLUMNS)
     .single();
 
   if (insertErr) throw new Error(insertErr.message);

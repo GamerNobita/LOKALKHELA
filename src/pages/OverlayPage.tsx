@@ -71,6 +71,7 @@ export const OverlayPage: React.FC = () => {
     onInningsChange: loadOverlayData,
     onMatchChange: loadOverlayData,
     onStreamChange: loadOverlayData,
+    onSubstitutionChange: loadOverlayData,
     onResyncRequired: loadOverlayData,
   });
 
@@ -104,6 +105,10 @@ export const OverlayPage: React.FC = () => {
         activeInnings: activeInn,
         totals,
         players: centerData.players,
+        innings: centerData.innings,
+        totalsByInnings: centerData.totalsByInnings,
+        substitutions: centerData.substitutions,
+        resultSummary: centerData.result?.result_summary ?? null,
       });
     }
 
@@ -112,11 +117,14 @@ export const OverlayPage: React.FC = () => {
     return mapSampleToOverlayData(sampleMatch);
   }, [isLiveUuidMatch, centerData, matchId]);
 
+  const isCenteredMode =
+    config.layout === 'fullscreen' || (config.screenMode ?? 'live') !== 'live';
+
   return (
     <div
-      className={`min-h-screen w-full flex flex-col justify-end p-3 sm:p-6 ${
-        config.bg === 'chroma' ? 'bg-[#00B140]' : 'bg-transparent'
-      }`}
+      className={`min-h-screen w-full flex flex-col ${
+        isCenteredMode ? 'justify-center' : 'justify-end'
+      } p-3 sm:p-6 ${config.bg === 'chroma' ? 'bg-[#00B140]' : 'bg-transparent'}`}
     >
       <div className="w-full flex justify-center">
         <BroadcastScoreOverlay data={overlayData} config={config} />

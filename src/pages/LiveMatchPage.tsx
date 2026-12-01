@@ -1,12 +1,14 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { ArrowLeft, Tv, Layers, Wifi, ChevronLeft, ChevronRight } from 'lucide-react';
+import { ArrowLeft, Tv, Layers, Wifi, ChevronLeft, ChevronRight, Sparkles } from 'lucide-react';
 import { SAMPLE_MATCHES } from '../data/sampleMatches';
 import { useLanguage } from '../i18n/LanguageContext';
 import { isSupabaseConfigured } from '../lib/supabase';
 import {
+  calculateMatchResult,
   formatDeliveryToken,
   type Delivery,
+  type SuperOverInningsPair,
 } from '../lib/scoring';
 import {
   filterDeliveriesForCommentary,
@@ -15,6 +17,10 @@ import {
   paginateSlice,
   type CommentaryFilter,
 } from '../lib/matchHistory';
+import {
+  HIGHLIGHT_CATEGORY_LABELS,
+  sortHighlightsChronological,
+} from '../lib/highlights';
 import { useMatchRealtime, mergeDeliveryIdempotently } from '../hooks/useMatchRealtime';
 import {
   fetchPublicMatchCenter,
@@ -24,9 +30,12 @@ import {
   fetchMatchStreamBundle,
   type MatchStreamBundle,
 } from '../services/streamService';
+import { fetchMatchHighlights } from '../services/highlightService';
+import type { MatchHighlightRow } from '../types/database';
 import { YouTubeLivePlayer } from '../components/stream/YouTubeLivePlayer';
 import { BroadcastScoreOverlay } from '../components/stream/BroadcastScoreOverlay';
 import {
+  DEFAULT_OVERLAY_CONFIG,
   mapDbTotalsToOverlayData,
   mapSampleToOverlayData,
   parseOverlayConfig,
@@ -58,18 +67,21 @@ export const LiveMatchPage: React.FC = () => {
     session: null,
     destinations: [],
   });
+  const [highlights, setHighlights] = useState<MatchHighlightRow[]>([]);
   const [dbLoading, setDbLoading] = useState<boolean>(isLiveUuidMatch);
   const [dbError, setDbError] = useState<string | null>(null);
 
   const loadLiveMatch = useCallback(async () => {
     if (!isLiveUuidMatch || !matchId) return;
     try {
-      const [data, stream] = await Promise.all([
+      const [data, stream, hlList] = await Promise.all([
         fetchPublicMatchCenter(matchId),
         fetchMatchStreamBundle(matchId).catch(() => ({ session: null, destinations: [] })),
+        fetchMatchHighlights(matchId).catch(() => []),
       ]);
       setCenterData(data);
       setStreamBundle(stream);
+      setHighlights(hlList);
     } catch (err) {
       setDbError(err instanceof Error ? err.message : 'Unable to load live match data.');
     } finally {
@@ -114,6 +126,8 @@ export const LiveMatchPage: React.FC = () => {
     onInningsChange: loadLiveMatch,
     onMatchChange: loadLiveMatch,
     onStreamChange: loadLiveMatch,
+    onSubstitutionChange: loadLiveMatch,
+    onHighlightChange: loadLiveMatch,
     onResyncRequired: loadLiveMatch,
   });
 
@@ -147,9 +161,59 @@ export const LiveMatchPage: React.FC = () => {
       );
     }
 
-    const { match, innings, deliveriesByInnings, totalsByInnings, players, result } = centerData;
+    const {
+      match,
+      innings,
+      deliveriesByInnings,
+      totalsByInnings,
+      players,
+      squadMembers,
+      substitutions,
+      result,
+    } = centerData;
     const playerName = (id: string) =>
       players.find((p) => p.id === id)?.full_name ?? id;
+    const teamNameForId = (teamId: string) =>
+      teamId === match.team_a_id ? match.team_a?.name ?? 'Team A' : match.team_b?.name ?? 'Team B';
+
+    const regularInnings = innings.filter((i) => !i.is_super_over);
+    const superOverInnings = innings.filter((i) => i.is_super_over);
+    const superOverPairs: SuperOverInningsPair[] = [];
+    if (superOverInnings.length > 0) {
+      const rounds = Array.from(
+        new Set(superOverInnings.map((i) => i.super_over_round ?? 1))
+      ).sort((a, b) => a - b);
+      for (const r of rounds) {
+        const pair = superOverInnings.filter((i) => (i.super_over_round ?? 1) === r);
+        const firstSo = pair[0];
+        const secondSo = pair[1] ?? null;
+        if (firstSo && totalsByInnings[firstSo.id]) {
+          superOverPairs.push({
+            team1Id: firstSo.batting_team_id,
+            team1Name: teamNameForId(firstSo.batting_team_id),
+            team2Id: firstSo.bowling_team_id,
+            team2Name: teamNameForId(firstSo.bowling_team_id),
+            innings1: totalsByInnings[firstSo.id],
+            innings2: secondSo ? totalsByInnings[secondSo.id] ?? null : null,
+          });
+        }
+      }
+    }
+
+    const computedMatchOutcome =
+      regularInnings.length >= 2 && totalsByInnings[regularInnings[0].id]
+        ? calculateMatchResult({
+            team1Id: regularInnings[0].batting_team_id,
+            team1Name: teamNameForId(regularInnings[0].batting_team_id),
+            team2Id: regularInnings[0].bowling_team_id,
+            team2Name: teamNameForId(regularInnings[0].bowling_team_id),
+            innings1: totalsByInnings[regularInnings[0].id],
+            innings2: totalsByInnings[regularInnings[1].id] ?? null,
+            playersPerSide: match.players_per_side,
+            isAbandoned: match.status === 'abandoned',
+            superOvers: superOverPairs,
+          })
+        : null;
 
     const currentTotals = activeDbInnings ? totalsByInnings[activeDbInnings.id] ?? null : null;
     const currentDeliveries: Delivery[] = activeDbInnings
@@ -256,6 +320,11 @@ export const LiveMatchPage: React.FC = () => {
                   activeInnings: activeDbInnings,
                   totals: currentTotals,
                   players,
+                  innings,
+                  totalsByInnings,
+                  substitutions,
+                  resultSummary:
+                    result?.result_summary ?? computedMatchOutcome?.summary ?? null,
                 })}
                 config={{
                   ...parseOverlayConfig(streamBundle.session?.overlay_config),
@@ -271,6 +340,7 @@ export const LiveMatchPage: React.FC = () => {
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
             <span className="font-semibold text-[#22C55E]">
               {match.status.toUpperCase()} · {match.players_per_side}/side
+              {currentTotals?.isPowerplayActive ? ` · ${t.powerplayActiveLabel}` : ''}
             </span>
             {match.toss_winner_team_id && (
               <span className="text-[#94A3B8]">
@@ -298,6 +368,13 @@ export const LiveMatchPage: React.FC = () => {
                   inn.batting_team_id === match.team_a_id
                     ? match.team_a?.name ?? 'Team A'
                     : match.team_b?.name ?? 'Team B';
+                const label = inn.is_super_over
+                  ? `${t.superOverLabel}${
+                      inn.super_over_round && inn.super_over_round > 1
+                        ? ` #${inn.super_over_round}`
+                        : ''
+                    } — ${tName}`
+                  : tName;
                 const isSelected = activeDbInnings?.id === inn.id;
                 return (
                   <div key={inn.id} className="flex items-center justify-between gap-4">
@@ -306,7 +383,7 @@ export const LiveMatchPage: React.FC = () => {
                         isSelected ? 'text-white' : 'text-[#CBD5E1]'
                       }`}
                     >
-                      {tName}
+                      {label}
                     </span>
                     <span className="font-mono tabular-nums text-xl sm:text-2xl font-bold text-white">
                       {tot ? `${tot.totalRuns}/${tot.wickets} (${tot.oversDisplay})` : '0/0 (0.0)'}
@@ -317,9 +394,11 @@ export const LiveMatchPage: React.FC = () => {
             )}
           </div>
 
-          {result?.result_summary ? (
+          {result?.result_summary ||
+          (computedMatchOutcome &&
+            (computedMatchOutcome.status === 'completed' || computedMatchOutcome.isTied)) ? (
             <p className="text-sm font-semibold text-[#4ADE80] pt-2 border-t border-white/10">
-              {result.result_summary}
+              {result?.result_summary ?? computedMatchOutcome?.summary}
             </p>
           ) : (
             currentTotals && (
@@ -343,9 +422,9 @@ export const LiveMatchPage: React.FC = () => {
           )}
         </Card>
 
-        {/* Innings Switcher when 2 innings exist */}
+        {/* Innings Switcher when 2 or more innings exist */}
         {innings.length > 1 && (
-          <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#111C33] border border-white/10">
+          <div className="flex flex-wrap items-center gap-1 p-1 rounded-xl bg-[#111C33] border border-white/10">
             {innings.map((inn) => {
               const tName =
                 inn.batting_team_id === match.team_a_id
@@ -361,7 +440,7 @@ export const LiveMatchPage: React.FC = () => {
                     active ? 'bg-[#15803D] text-white' : 'text-[#94A3B8] hover:text-white'
                   }`}
                 >
-                  {t.inningsLabel} {inn.innings_number} ({tName})
+                  {inn.is_super_over ? `${t.superOverLabel} (${tName})` : `${t.inningsLabel} ${inn.innings_number} (${tName})`}
                 </button>
               );
             })}
@@ -585,6 +664,134 @@ export const LiveMatchPage: React.FC = () => {
                 )}
               </Card>
             </div>
+
+            {(squadMembers.length > 0 || substitutions.length > 0) && (
+              <Card className="space-y-4">
+                <h2 className="text-sm font-semibold text-white">{t.impactSubHistoryTitle}</h2>
+
+                {substitutions.length > 0 ? (
+                  <ul className="divide-y divide-white/10 text-xs">
+                    {substitutions.map((sub) => (
+                      <li
+                        key={sub.id}
+                        className={`py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 ${
+                          sub.is_voided ? 'opacity-60' : ''
+                        }`}
+                      >
+                        <div className="text-[#CBD5E1] space-y-0.5">
+                          <p className={sub.is_voided ? 'line-through' : ''}>
+                            <span className="font-semibold text-white">
+                              {teamNameForId(sub.team_id)}:
+                            </span>{' '}
+                            {playerName(sub.player_out_id)} →{' '}
+                            <span className="text-[#4ADE80] font-semibold">
+                              {playerName(sub.player_in_id)}
+                            </span>
+                            {sub.reason ? ` (${sub.reason})` : ''}
+                          </p>
+                          {sub.is_voided && (
+                            <p className="text-[11px] text-[#FCA5A5]">
+                              Correction / Voided: {sub.void_reason ?? 'Accidental substitution reversed'}
+                            </p>
+                          )}
+                        </div>
+                        <span className="font-mono text-[#94A3B8] shrink-0">
+                          Over {sub.over_index}.{sub.legal_ball_count}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="text-xs text-[#94A3B8]">No Impact Player substitutions made yet.</p>
+                )}
+
+                {squadMembers.some(
+                  (m) => m.squad_role === 'impact_candidate' || m.squad_role === 'impact_in'
+                ) && (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2 border-t border-white/10 text-xs">
+                    {[
+                      { id: match.team_a_id, name: match.team_a?.name ?? 'Team A' },
+                      { id: match.team_b_id, name: match.team_b?.name ?? 'Team B' },
+                    ].map((tm) => {
+                      const candidates = squadMembers.filter(
+                        (m) =>
+                          m.team_id === tm.id &&
+                          (m.squad_role === 'impact_candidate' || m.squad_role === 'impact_in')
+                      );
+                      if (candidates.length === 0) return null;
+                      return (
+                        <div key={tm.id} className="space-y-1">
+                          <p className="font-semibold text-[#CBD5E1]">
+                            {tm.name} — {t.impactCandidatesLabel}
+                          </p>
+                          <p className="text-[#94A3B8]">
+                            {candidates
+                              .map(
+                                (c) =>
+                                  `${playerName(c.player_id)}${
+                                    c.squad_role === 'impact_in' ? ' (Subbed In)' : ''
+                                  }`
+                              )
+                              .join(', ')}
+                          </p>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </Card>
+            )}
+
+            {/* Match Highlights Timeline (Section E) */}
+            {(() => {
+              const sortedHighlights = sortHighlightsChronological(highlights);
+              return (
+                <Card className="space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-white">
+                      <Sparkles className="w-4 h-4 text-[#FBBF24]" aria-hidden="true" />
+                      <h2 className="text-sm font-semibold">{t.highlightsTitle}</h2>
+                    </div>
+                    <span className="font-mono text-xs text-[#94A3B8]">
+                      {sortedHighlights.length}
+                    </span>
+                  </div>
+                  {sortedHighlights.length === 0 ? (
+                    <p className="text-xs text-[#94A3B8]">{t.replayCapabilityNote}</p>
+                  ) : (
+                    <>
+                      <ul className="divide-y divide-white/10 text-xs">
+                        {sortedHighlights.map((hl) => (
+                          <li key={hl.id} className="py-2.5 flex items-start justify-between gap-3">
+                            <div className="space-y-0.5 min-w-0">
+                              <p className="font-semibold text-white">
+                                <span className="font-mono text-[#FBBF24] mr-2">
+                                  {hl.over_index}.{hl.legal_ball_count}
+                                </span>
+                                <span className="px-1.5 py-0.5 rounded bg-[#172542] text-[10px] font-mono text-[#FDE68A] mr-2">
+                                  {HIGHLIGHT_CATEGORY_LABELS[hl.category].shortTag}
+                                </span>
+                                {hl.title}
+                              </p>
+                              {hl.notes && <p className="text-[#94A3B8]">{hl.notes}</p>}
+                            </div>
+                            <span className="font-mono text-[11px] text-[#94A3B8] shrink-0">
+                              {new Date(hl.event_timestamp).toLocaleTimeString([], {
+                                hour: '2-digit',
+                                minute: '2-digit',
+                              })}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                      <p className="text-[11px] text-[#94A3B8] pt-2 border-t border-white/10">
+                        {t.replayCapabilityNote}
+                      </p>
+                    </>
+                  )}
+                </Card>
+              );
+            })()}
           </div>
         )}
 
@@ -832,10 +1039,8 @@ export const LiveMatchPage: React.FC = () => {
               <BroadcastScoreOverlay
                 data={mapSampleToOverlayData(match)}
                 config={{
+                  ...DEFAULT_OVERLAY_CONFIG,
                   layout: 'compact',
-                  fontScale: 'md',
-                  theme: 'dark',
-                  bg: 'transparent',
                 }}
               />
             )}

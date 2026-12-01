@@ -37,6 +37,8 @@ interface UseMatchRealtimeOptions {
   onInningsChange?: () => void;
   onMatchChange?: () => void;
   onStreamChange?: () => void;
+  onSubstitutionChange?: () => void;
+  onHighlightChange?: () => void;
   onResyncRequired?: () => void;
 }
 
@@ -47,6 +49,8 @@ export function useMatchRealtime({
   onInningsChange,
   onMatchChange,
   onStreamChange,
+  onSubstitutionChange,
+  onHighlightChange,
   onResyncRequired,
 }: UseMatchRealtimeOptions) {
   const [connectionState, setConnectionState] = useState<RealtimeConnectionState>(
@@ -58,6 +62,8 @@ export function useMatchRealtime({
     onInningsChange,
     onMatchChange,
     onStreamChange,
+    onSubstitutionChange,
+    onHighlightChange,
     onResyncRequired,
   });
   callbacksRef.current = {
@@ -65,6 +71,8 @@ export function useMatchRealtime({
     onInningsChange,
     onMatchChange,
     onStreamChange,
+    onSubstitutionChange,
+    onHighlightChange,
     onResyncRequired,
   };
 
@@ -125,6 +133,54 @@ export function useMatchRealtime({
           event: '*',
           schema: 'public',
           table: 'stream_sessions',
+          filter: `match_id=eq.${matchId}`,
+        },
+        () => {
+          callbacksRef.current.onStreamChange?.();
+        }
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'match_substitutions',
+          filter: `match_id=eq.${matchId}`,
+        },
+        () => {
+          callbacksRef.current.onSubstitutionChange?.();
+        }
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'match_squad_members',
+          filter: `match_id=eq.${matchId}`,
+        },
+        () => {
+          callbacksRef.current.onSubstitutionChange?.();
+        }
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'match_highlights',
+          filter: `match_id=eq.${matchId}`,
+        },
+        () => {
+          callbacksRef.current.onHighlightChange?.();
+        }
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: 'INSERT',
+          schema: 'public',
+          table: 'stream_session_events',
           filter: `match_id=eq.${matchId}`,
         },
         () => {

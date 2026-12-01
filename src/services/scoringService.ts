@@ -4,7 +4,9 @@ import {
   validateDelivery,
   type DbDeliveryRow,
   type Delivery,
+  type DismissedEnd,
   type ExtraType,
+  type SubExtraType,
   type WicketType,
 } from '../lib/scoring';
 import type { PlayerRow } from '../types/database';
@@ -16,6 +18,9 @@ export interface InningsDbRow {
   batting_team_id: string;
   bowling_team_id: string;
   target_runs: number | null;
+  is_super_over?: boolean;
+  super_over_round?: number | null;
+  overs_limit_override?: number | null;
   is_completed: boolean;
   completion_reason: string | null;
   version: number;
@@ -26,11 +31,24 @@ export interface ScoreEventDbRow {
   match_id: string;
   innings_id: string;
   delivery_id: string | null;
-  event_type: 'commit' | 'void' | 'correct' | 'innings_complete' | 'match_complete';
+  event_type:
+    | 'commit'
+    | 'void'
+    | 'correct'
+    | 'innings_complete'
+    | 'match_complete'
+    | 'substitution'
+    | 'super_over';
   reason: string | null;
   actor_id: string;
   created_at: string;
 }
+
+const INNINGS_SELECT =
+  'id, match_id, innings_number, batting_team_id, bowling_team_id, target_runs, is_super_over, super_over_round, overs_limit_override, is_completed, completion_reason, version';
+
+const DELIVERY_SELECT =
+  'id, match_id, innings_id, sequence_number, over_index, legal_ball_count, striker_id, non_striker_id, bowler_id, bat_runs, extras, extra_type, sub_extra_type, sub_extras, total_runs, is_legal_delivery, wicket_type, dismissed_player_id, dismissed_end, is_free_hit, is_voided, scorer_id, idempotency_key, recorded_at';
 
 function requireClient() {
   if (!supabase) {
@@ -43,7 +61,9 @@ export async function fetchMatchPlayers(teamAId: string, teamBId: string): Promi
   const client = requireClient();
   const { data, error } = await client
     .from('players')
-    .select('id, team_id, full_name, batting_style, bowling_style, jersey_number, is_active')
+    .select(
+      'id, team_id, full_name, playing_role, batting_style, bowling_style, jersey_number, photo_url, linked_profile_id, created_by, is_active'
+    )
     .in('team_id', [teamAId, teamBId])
     .eq('is_active', true)
     .order('full_name', { ascending: true });
@@ -55,9 +75,7 @@ export async function fetchInningsForMatch(matchId: string): Promise<InningsDbRo
   const client = requireClient();
   const { data, error } = await client
     .from('innings')
-    .select(
-      'id, match_id, innings_number, batting_team_id, bowling_team_id, target_runs, is_completed, completion_reason, version'
-    )
+    .select(INNINGS_SELECT)
     .eq('match_id', matchId)
     .order('innings_number', { ascending: true });
   if (error) throw error;
@@ -66,10 +84,13 @@ export async function fetchInningsForMatch(matchId: string): Promise<InningsDbRo
 
 export async function createInningsForMatch(params: {
   matchId: string;
-  inningsNumber: 1 | 2;
+  inningsNumber: number;
   battingTeamId: string;
   bowlingTeamId: string;
   targetRuns?: number | null;
+  isSuperOver?: boolean;
+  superOverRound?: number | null;
+  oversLimitOverride?: number | null;
 }): Promise<InningsDbRow> {
   const client = requireClient();
   const { data, error } = await client
@@ -80,10 +101,11 @@ export async function createInningsForMatch(params: {
       batting_team_id: params.battingTeamId,
       bowling_team_id: params.bowlingTeamId,
       target_runs: params.targetRuns ?? null,
+      is_super_over: params.isSuperOver ?? false,
+      super_over_round: params.superOverRound ?? null,
+      overs_limit_override: params.oversLimitOverride ?? null,
     })
-    .select(
-      'id, match_id, innings_number, batting_team_id, bowling_team_id, target_runs, is_completed, completion_reason, version'
-    )
+    .select(INNINGS_SELECT)
     .single();
   if (error) throw error;
   return data as InningsDbRow;
@@ -93,9 +115,7 @@ export async function fetchDeliveriesForInnings(inningsId: string): Promise<Deli
   const client = requireClient();
   const { data, error } = await client
     .from('deliveries')
-    .select(
-      'id, match_id, innings_id, sequence_number, over_index, legal_ball_count, striker_id, non_striker_id, bowler_id, bat_runs, extras, extra_type, total_runs, is_legal_delivery, wicket_type, dismissed_player_id, is_free_hit, is_voided, scorer_id, idempotency_key, recorded_at'
-    )
+    .select(DELIVERY_SELECT)
     .eq('innings_id', inningsId)
     .order('sequence_number', { ascending: true });
   if (error) throw error;
@@ -145,6 +165,9 @@ export async function commitDeliveryRpc(
     p_dismissed_player_id: delivery.dismissedPlayerId,
     p_is_free_hit: delivery.isFreeHit ?? false,
     p_idempotency_key: delivery.idempotencyKey,
+    p_dismissed_end: delivery.dismissedEnd ?? null,
+    p_sub_extra_type: delivery.subExtraType ?? 'none',
+    p_sub_extras: delivery.subExtras ?? 0,
   });
 
   if (error) {
@@ -189,6 +212,9 @@ export async function correctDeliveryRpc(params: {
   isLegalDelivery: boolean;
   wicketType: WicketType;
   dismissedPlayerId: string | null;
+  dismissedEnd?: DismissedEnd | null;
+  subExtraType?: SubExtraType;
+  subExtras?: number;
   reason: string;
   idempotencyKey: string;
 }): Promise<{ status: string; newVersion?: number; delivery: Delivery }> {
@@ -204,6 +230,9 @@ export async function correctDeliveryRpc(params: {
     p_dismissed_player_id: params.dismissedPlayerId,
     p_reason: params.reason,
     p_idempotency_key: params.idempotencyKey,
+    p_dismissed_end: params.dismissedEnd ?? null,
+    p_sub_extra_type: params.subExtraType ?? 'none',
+    p_sub_extras: params.subExtras ?? 0,
   });
   if (error) throw new Error(error.message);
   const payload = data as {

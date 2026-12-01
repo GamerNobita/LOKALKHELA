@@ -80,6 +80,37 @@ export interface TranslationDictionary {
   noUpcomingOnDate: string;
   showAllUpcoming: string;
   scheduledMatchesCount: string;
+  teamsTabLabel: string;
+  teamCreatorTitle: string;
+  teamCreatorSubtitle: string;
+  addStandalonePlayer: string;
+  noAccountRequiredNote: string;
+  transferPlayer: string;
+  matchWizardTitle: string;
+  matchWizardSubtitle: string;
+  stepTeamsFormat: string;
+  stepVenueSchedule: string;
+  stepSquadImpact: string;
+  stepTossRulesReview: string;
+  impactPlayerTitle: string;
+  impactCandidatesNote: string;
+  impactSubHistoryTitle: string;
+  powerplayActiveLabel: string;
+  runOutEndLabel: string;
+  strikerEndLabel: string;
+  nonStrikerEndLabel: string;
+  superOverLabel: string;
+  startSuperOverAction: string;
+  playingXiLabel: string;
+  substitutesLabel: string;
+  impactCandidatesLabel: string;
+  impactLimitLabel: string;
+  impactLimitHelp: string;
+  rulesLockedBadge: string;
+  reverseSubAction: string;
+  highlightsTitle: string;
+  markHighlightLabel: string;
+  replayCapabilityNote: string;
 }
 
 export const TRANSLATIONS: Record<Language, TranslationDictionary> = {
@@ -168,6 +199,39 @@ export const TRANSLATIONS: Record<Language, TranslationDictionary> = {
     noUpcomingOnDate: 'No upcoming matches scheduled on this date.',
     showAllUpcoming: 'Show all upcoming matches',
     scheduledMatchesCount: 'fixtures',
+    teamsTabLabel: 'Teams & Players',
+    teamCreatorTitle: 'Teams & Standalone Rosters',
+    teamCreatorSubtitle: 'Create clubs and manage player profiles — players never need a LocalKhela account.',
+    addStandalonePlayer: 'Add Player (No Login Needed)',
+    noAccountRequiredNote: 'Roster-only players can be added, edited, and transferred without creating user accounts.',
+    transferPlayer: 'Transfer Team',
+    matchWizardTitle: 'Guided Match Creation',
+    matchWizardSubtitle: 'Set teams, format, venue, Playing XI, optional Impact Candidates, toss, and rules.',
+    stepTeamsFormat: '1. Teams & Format',
+    stepVenueSchedule: '2. Venue & Time',
+    stepSquadImpact: '3. Playing XI & Impact',
+    stepTossRulesReview: '4. Rules, Toss & Review',
+    impactPlayerTitle: 'Impact Player Substitution',
+    impactCandidatesNote: 'Nominate up to 5 Impact Player candidates per side separate from the Playing XI.',
+    impactSubHistoryTitle: 'Impact Player & Squad History',
+    powerplayActiveLabel: 'Powerplay Active',
+    runOutEndLabel: 'Run-Out End',
+    strikerEndLabel: 'Striker End',
+    nonStrikerEndLabel: 'Non-Striker End',
+    superOverLabel: 'Super Over',
+    startSuperOverAction: 'Start Super Over',
+    playingXiLabel: 'Playing XI',
+    substitutesLabel: 'Substitutes',
+    impactCandidatesLabel: 'Impact Candidates (Max 5)',
+    impactLimitLabel: 'Impact Substitutions Allowed Per Team',
+    impactLimitHelp:
+      'Choose 1 to 5. This same limit caps both nominated Impact Candidates and substitutions per team, and locks once the match starts.',
+    rulesLockedBadge: 'Rules Locked (Match Started)',
+    reverseSubAction: 'Void / Reverse Sub',
+    highlightsTitle: 'Match Highlights Timeline',
+    markHighlightLabel: 'Quick-Mark Highlight',
+    replayCapabilityNote:
+      'Highlight timestamps stay synced with the live scorecard. Video replay clips require connecting an external encoder replay provider.',
   },
   bn: {
     brandName: 'LocalKhela',
@@ -254,5 +318,38 @@ export const TRANSLATIONS: Record<Language, TranslationDictionary> = {
     noUpcomingOnDate: 'এই তারিখে কোনো আসন্ন ম্যাচ নির্ধারিত নেই।',
     showAllUpcoming: 'সব আসন্ন ম্যাচ দেখুন',
     scheduledMatchesCount: 'ম্যাচ',
+    teamsTabLabel: 'দল ও খেলোয়াড়',
+    teamCreatorTitle: 'দল ও খেলোয়াড় প্রোফাইল',
+    teamCreatorSubtitle: 'নতুন দল তৈরি করুন এবং খেলোয়াড় যোগ করুন — খেলোয়াড়দের আলাদা অ্যাকাউন্ট লাগবে না।',
+    addStandalonePlayer: 'খেলোয়াড় যোগ (অ্যাকাউন্ট ছাড়া)',
+    noAccountRequiredNote: 'রোস্টার-ভিত্তিক খেলোয়াড়দের কোনো লগইন অ্যাকাউন্ট ছাড়াই যোগ, সম্পাদনা ও দলবদল করা যাবে।',
+    transferPlayer: 'দল পরিবর্তন',
+    matchWizardTitle: 'সহজ ম্যাচ তৈরি',
+    matchWizardSubtitle: 'দল, ফরম্যাট, মাঠ, একাদশ, ইমপ্যাক্ট প্লেয়ার, টস এবং নিয়ম সহজে নির্ধারণ করুন।',
+    stepTeamsFormat: '১. দল ও ফরম্যাট',
+    stepVenueSchedule: '২. মাঠ ও সময়',
+    stepSquadImpact: '৩. একাদশ ও ইমপ্যাক্ট',
+    stepTossRulesReview: '৪. নিয়ম, টস ও রিভিউ',
+    impactPlayerTitle: 'ইমপ্যাক্ট প্লেয়ার বদলি',
+    impactCandidatesNote: 'প্রতি দলে মূল একাদশের বাইরে সর্বোচ্চ ৫ জন ইমপ্যাক্ট প্লেয়ার মনোনীত করুন।',
+    impactSubHistoryTitle: 'ইমপ্যাক্ট প্লেয়ার ও বদলি ইতিহাস',
+    powerplayActiveLabel: 'পাওয়ারপ্লে চলমান',
+    runOutEndLabel: 'রান-আউট প্রান্ত',
+    strikerEndLabel: 'স্ট্রাইকার প্রান্ত',
+    nonStrikerEndLabel: 'নন-স্ট্রাইকার প্রান্ত',
+    superOverLabel: 'সুপার ওভার',
+    startSuperOverAction: 'সুপার ওভার শুরু করুন',
+    playingXiLabel: 'মূল একাদশ',
+    substitutesLabel: 'বদলি খেলোয়াড়',
+    impactCandidatesLabel: 'ইমপ্যাক্ট প্রার্থী (সর্বোচ্চ ৫)',
+    impactLimitLabel: 'প্রতি দলে অনুমোদিত ইমপ্যাক্ট বদলি সংখ্যা',
+    impactLimitHelp:
+      '১ থেকে ৫ নির্বাচন করুন। এই একই সীমা প্রতি দলের ইমপ্যাক্ট প্রার্থী ও বদলি সংখ্যা নির্ধারণ করে এবং ম্যাচ শুরু হলে লক হয়ে যায়।',
+    rulesLockedBadge: 'নিয়ম লক (ম্যাচ শুরু হয়েছে)',
+    reverseSubAction: 'ভুল বদলি বাতিল',
+    highlightsTitle: 'ম্যাচ হাইলাইটস টাইমলাইন',
+    markHighlightLabel: 'হাইলাইট মার্ক করুন',
+    replayCapabilityNote:
+      'হাইলাইট সময়রেখা লাইভ স্কোরকার্ডের সাথে সিঙ্ক থাকে। ভিডিও রিপ্লে ক্লিপের জন্য এক্সটার্নাল এনকোডার রিপ্লে প্রোভাইডার প্রয়োজন।',
   },
 };

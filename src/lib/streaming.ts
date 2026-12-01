@@ -12,11 +12,26 @@ export type StreamStatus = z.infer<typeof StreamStatusSchema>;
 export const QualityProfileSchema = z.enum(['480p', '720p', '1080p']);
 export type QualityProfileId = z.infer<typeof QualityProfileSchema>;
 
+export const StreamFpsOptionSchema = z.union([z.literal(24), z.literal(30), z.literal(60)]);
+export type StreamFpsOption = z.infer<typeof StreamFpsOptionSchema>;
+
+export const CodecPreferenceSchema = z.enum(['auto_h264', 'prefer_h265']);
+export type CodecPreference = z.infer<typeof CodecPreferenceSchema>;
+
+export const VideoCodecIdSchema = z.enum(['h264', 'h265']);
+export type VideoCodecId = z.infer<typeof VideoCodecIdSchema>;
+
+export const WorkflowModeSchema = z.enum(['single_phone', 'two_phone', 'multi_device']);
+export type WorkflowMode = z.infer<typeof WorkflowModeSchema>;
+
 export interface QualityProfileSpec {
   id: QualityProfileId;
   label: string;
   resolution: string;
+  width: number;
+  height: number;
   fps: number;
+  supportedFps: StreamFpsOption[];
   codec: string;
   keyframeIntervalSec: number;
   minVideoBitrateKbps: number;
@@ -33,8 +48,11 @@ export const STREAM_QUALITY_PROFILES: Record<QualityProfileId, QualityProfileSpe
     id: '480p',
     label: '480p (Low-Bandwidth Stable)',
     resolution: '854×480',
+    width: 854,
+    height: 480,
     fps: 30,
-    codec: 'H.264 / AAC · CBR',
+    supportedFps: [24, 30],
+    codec: 'H.264 / AAC · CBR (Optional HEVC on supported YT-only encoders)',
     keyframeIntervalSec: 2,
     minVideoBitrateKbps: 1500,
     recommendedVideoBitrateKbps: 2000,
@@ -48,8 +66,11 @@ export const STREAM_QUALITY_PROFILES: Record<QualityProfileId, QualityProfileSpe
     id: '720p',
     label: '720p (Recommended Broadcast)',
     resolution: '1280×720',
+    width: 1280,
+    height: 720,
     fps: 30,
-    codec: 'H.264 / AAC · CBR',
+    supportedFps: [24, 30, 60],
+    codec: 'H.264 / AAC · CBR (Optional HEVC on supported YT-only encoders)',
     keyframeIntervalSec: 2,
     minVideoBitrateKbps: 3000,
     recommendedVideoBitrateKbps: 3500,
@@ -63,8 +84,11 @@ export const STREAM_QUALITY_PROFILES: Record<QualityProfileId, QualityProfileSpe
     id: '1080p',
     label: '1080p (High-Bandwidth Only)',
     resolution: '1920×1080',
+    width: 1920,
+    height: 1080,
     fps: 30,
-    codec: 'H.264 / AAC · CBR',
+    supportedFps: [24, 30, 60],
+    codec: 'H.264 / AAC · CBR (Optional HEVC on supported YT-only encoders)',
     keyframeIntervalSec: 2,
     minVideoBitrateKbps: 5000,
     recommendedVideoBitrateKbps: 6000,
@@ -186,14 +210,20 @@ export function sanitizePublicWatchUrl(input: string | null | undefined): string
 
 export function calculateRequiredUploadMbps(
   profileId: QualityProfileId,
-  destinationCount: 1 | 2
+  destinationCount: 1 | 2,
+  fps: StreamFpsOption = 30,
+  customVideoBitrateKbps?: number
 ): {
   totalBitrateKbps: number;
   recommendedUploadMbps: number;
   safetyHeadroomMbps: number;
 } {
   const spec = STREAM_QUALITY_PROFILES[profileId];
-  const perStreamKbps = spec.recommendedVideoBitrateKbps + spec.audioBitrateKbps;
+  const fpsScale = fps === 60 ? 1.35 : fps === 24 ? 0.9 : 1.0;
+  const videoKbps = customVideoBitrateKbps
+    ? Math.max(spec.minVideoBitrateKbps, Math.min(spec.maxVideoBitrateKbps * 1.4, customVideoBitrateKbps))
+    : Math.round(spec.recommendedVideoBitrateKbps * fpsScale);
+  const perStreamKbps = videoKbps + spec.audioBitrateKbps;
   const totalBitrateKbps = perStreamKbps * destinationCount;
   const rawMbps = totalBitrateKbps / 1000;
   // Require ~35% headroom for mobile cellular jitter
@@ -204,6 +234,24 @@ export function calculateRequiredUploadMbps(
     safetyHeadroomMbps,
   };
 }
+
+export const BroadcastMetadataSchema = z.object({
+  targetFps: StreamFpsOptionSchema.default(30),
+  targetBitrateKbps: z.number().int().min(400).max(20000).optional(),
+  selectedCodec: VideoCodecIdSchema.default('h264'),
+  orientation: z.enum(['landscape', 'portrait']).default('landscape'),
+  testedUploadMbps: z.number().min(0.1).max(1000).nullable().optional(),
+  encoderAppLabel: z
+    .string()
+    .trim()
+    .max(80)
+    .refine(
+      (v) => !/rtmps?:\/\/|stream_key/i.test(v),
+      'Do not store RTMP URLs or stream keys in encoder label.'
+    )
+    .optional(),
+});
+export type BroadcastMetadata = z.infer<typeof BroadcastMetadataSchema>;
 
 export const StreamSessionInputSchema = z.object({
   matchId: z.string().uuid('Select a valid match'),
@@ -221,12 +269,15 @@ export const StreamSessionInputSchema = z.object({
     .default(''),
   status: StreamStatusSchema,
   selectedQualityProfile: QualityProfileSchema,
+  codecPreference: CodecPreferenceSchema.default('auto_h264'),
+  workflowMode: WorkflowModeSchema.default('two_phone'),
+  broadcastMetadata: BroadcastMetadataSchema.optional(),
   broadcastNotes: z.string().trim().max(500).optional().default(''),
   enableYouTubeDestination: z.boolean().default(true),
   enableFacebookDestination: z.boolean().default(false),
 });
 
-export type StreamSessionFormInput = z.infer<typeof StreamSessionInputSchema>;
+export type StreamSessionFormInput = z.input<typeof StreamSessionInputSchema>;
 
 export interface DualRtmpsGuideStep {
   step: number;
@@ -271,4 +322,10 @@ export const MULTI_PHONE_CHECKLIST = [
   'Phone 1 (Camera / Encoder): Mounted on tripod running your external Android encoder app pushing direct RTMPS to your YouTube channel and/or your own Facebook Page.',
   'Phone 2 (Scorer): Runs LocalKhela /scorer PWA to commit ball-by-ball deliveries with instant Realtime sync.',
   'Verify upload speed at the ground (need ~35% headroom above combined destination bitrates) and confirm dual-RTMPS support inside your chosen encoder app.',
+];
+
+export const MULTI_DEVICE_CREW_CHECKLIST = [
+  'Camera Operator (Phone 1): Frames pitch + mounts /overlay/:matchId as web layer inside encoder.',
+  'Lead Scorer (Phone 2): Operates Scorer Console & Impact Player substitutions via match-scoped invitation.',
+  'Assistant / Highlights Operator (Phone 3 or Tablet): Marks highlight moments (Six/Four/Wicket/Catch) and monitors viewer watch URLs.',
 ];

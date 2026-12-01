@@ -1,4 +1,5 @@
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
+import { parseMatchRulesConfig } from '../lib/impactPlayer';
 import {
   calculateInningsTotal,
   mapDbDeliveryToDomain,
@@ -8,7 +9,14 @@ import {
 } from '../lib/scoring';
 import { SAMPLE_MATCHES, SAMPLE_TEAMS, SAMPLE_TOURNAMENTS } from '../data/sampleMatches';
 import type { MatchStatus, SampleMatch } from '../types/cricket';
-import type { MatchRow, PlayerRow, TeamRow, TournamentRow } from '../types/database';
+import type {
+  MatchRow,
+  MatchSquadMemberRow,
+  MatchSubstitutionRow,
+  PlayerRow,
+  TeamRow,
+  TournamentRow,
+} from '../types/database';
 import type { InningsDbRow } from './scoringService';
 
 export interface MatchResultDbRow {
@@ -65,6 +73,8 @@ export interface PublicMatchCenterData {
   deliveriesByInnings: Record<string, Delivery[]>;
   totalsByInnings: Record<string, InningsTotals>;
   players: PlayerRow[];
+  squadMembers: MatchSquadMemberRow[];
+  substitutions: MatchSubstitutionRow[];
   result: MatchResultDbRow | null;
 }
 
@@ -162,9 +172,9 @@ export async function fetchPublicMatchesDirectory(params: {
     .from('matches')
     .select(
       `
-      id, tournament_id, title, format_label, overs_limit, players_per_side,
+      id, tournament_id, title, format_label, match_format, overs_limit, players_per_side,
       team_a_id, team_b_id, venue, scheduled_at, status, toss_winner_team_id,
-      toss_decision, is_public, version,
+      toss_decision, rules_config, is_public, version,
       team_a:teams!matches_team_a_id_fkey(id, name, short_name, city, logo_url, primary_color, created_at),
       team_b:teams!matches_team_b_id_fkey(id, name, short_name, city, logo_url, primary_color, created_at),
       tournament:tournaments(id, name, slug, format_label, default_overs_limit, default_players_per_side, season_label, is_public)
@@ -208,14 +218,14 @@ export async function fetchPublicMatchesDirectory(params: {
         supabase
           .from('innings')
           .select(
-            'id, match_id, innings_number, batting_team_id, bowling_team_id, target_runs, is_completed, completion_reason, version'
+            'id, match_id, innings_number, batting_team_id, bowling_team_id, target_runs, is_super_over, super_over_round, overs_limit_override, is_completed, completion_reason, version'
           )
           .in('match_id', matchIds)
           .order('innings_number', { ascending: true }),
         supabase
           .from('deliveries')
           .select(
-            'id, match_id, innings_id, sequence_number, over_index, legal_ball_count, striker_id, non_striker_id, bowler_id, bat_runs, extras, extra_type, total_runs, is_legal_delivery, wicket_type, dismissed_player_id, is_free_hit, is_voided, scorer_id, idempotency_key, recorded_at'
+            'id, match_id, innings_id, sequence_number, over_index, legal_ball_count, striker_id, non_striker_id, bowler_id, bat_runs, extras, extra_type, sub_extra_type, sub_extras, total_runs, is_legal_delivery, wicket_type, dismissed_player_id, dismissed_end, is_free_hit, is_voided, scorer_id, idempotency_key, recorded_at'
           )
           .in('match_id', matchIds)
           .eq('is_voided', false)
@@ -244,14 +254,19 @@ export async function fetchPublicMatchesDirectory(params: {
   const cards: PublicMatchCardModel[] = matches.map((m) => {
     const inns = inningsByMatch[m.id] ?? [];
     const activeInn = inns.find((i) => !i.is_completed) ?? inns[inns.length - 1];
+    const parsedRules = parseMatchRulesConfig(m.rules_config);
 
     const teamInningsSummary = (teamId: string) => {
-      const teamInn = inns.find((i) => i.batting_team_id === teamId);
+      const teamInn =
+        inns.find((i) => i.batting_team_id === teamId && !i.is_super_over) ??
+        inns.find((i) => i.batting_team_id === teamId);
       if (!teamInn) return {};
       const totals = calculateInningsTotal(deliveriesByInnings[teamInn.id] ?? [], {
-        oversLimit: m.overs_limit,
+        oversLimit: teamInn.overs_limit_override ?? (teamInn.is_super_over ? 1 : m.overs_limit),
         playersPerSide: m.players_per_side,
         target: teamInn.target_runs ?? undefined,
+        powerplayOvers: parsedRules.powerplayOvers,
+        isSuperOver: Boolean(teamInn.is_super_over),
       });
       return {
         runs: totals.totalRuns,
@@ -272,9 +287,11 @@ export async function fetchPublicMatchesDirectory(params: {
       statusNote = `Scheduled ${new Date(m.scheduled_at).toLocaleString()}`;
     } else if (activeInn && activeInn.target_runs) {
       const totals = calculateInningsTotal(deliveriesByInnings[activeInn.id] ?? [], {
-        oversLimit: m.overs_limit,
+        oversLimit: activeInn.overs_limit_override ?? (activeInn.is_super_over ? 1 : m.overs_limit),
         playersPerSide: m.players_per_side,
         target: activeInn.target_runs,
+        powerplayOvers: parsedRules.powerplayOvers,
+        isSuperOver: Boolean(activeInn.is_super_over),
       });
       if (totals.requiredRuns !== null && totals.remainingBalls !== null) {
         const battingName =
@@ -329,11 +346,11 @@ export async function fetchPublicMatchCenter(
   const { data: matchRow, error: matchErr } = await supabase
     .from('matches')
     .select(`
-      id, tournament_id, title, format_label, overs_limit, players_per_side,
+      id, tournament_id, owner_id, title, format_label, match_format, overs_limit, players_per_side,
       team_a_id, team_b_id, venue, scheduled_at, status, toss_winner_team_id,
-      toss_decision, is_public, version,
-      team_a:teams!matches_team_a_id_fkey(id, name, short_name, city, logo_url, primary_color, created_at),
-      team_b:teams!matches_team_b_id_fkey(id, name, short_name, city, logo_url, primary_color, created_at),
+      toss_decision, rules_config, is_public, version,
+      team_a:teams!matches_team_a_id_fkey(id, name, short_name, city, logo_url, primary_color, description, created_at),
+      team_b:teams!matches_team_b_id_fkey(id, name, short_name, city, logo_url, primary_color, description, created_at),
       tournament:tournaments(id, name, slug, format_label, default_overs_limit, default_players_per_side, season_label, is_public)
     `)
     .eq('id', matchId)
@@ -343,35 +360,57 @@ export async function fetchPublicMatchCenter(
   if (!matchRow) return null;
 
   const match = matchRow as unknown as MatchRow;
+  const parsedRules = parseMatchRulesConfig(match.rules_config);
 
-  const [{ data: inningsData }, { data: deliveryData }, { data: playerData }, { data: resultData }] =
-    await Promise.all([
-      supabase
-        .from('innings')
-        .select(
-          'id, match_id, innings_number, batting_team_id, bowling_team_id, target_runs, is_completed, completion_reason, version'
-        )
-        .eq('match_id', match.id)
-        .order('innings_number', { ascending: true }),
-      supabase
-        .from('deliveries')
-        .select(
-          'id, match_id, innings_id, sequence_number, over_index, legal_ball_count, striker_id, non_striker_id, bowler_id, bat_runs, extras, extra_type, total_runs, is_legal_delivery, wicket_type, dismissed_player_id, is_free_hit, is_voided, scorer_id, idempotency_key, recorded_at'
-        )
-        .eq('match_id', match.id)
-        .eq('is_voided', false)
-        .order('sequence_number', { ascending: true }),
-      supabase
-        .from('players')
-        .select('id, team_id, full_name, batting_style, bowling_style, jersey_number, is_active')
-        .in('team_id', [match.team_a_id, match.team_b_id])
-        .order('full_name', { ascending: true }),
-      supabase
-        .from('match_results')
-        .select('match_id, winner_team_id, result_summary, is_abandoned, finalized_at')
-        .eq('match_id', match.id)
-        .maybeSingle(),
-    ]);
+  const [
+    { data: inningsData },
+    { data: deliveryData },
+    { data: playerData },
+    { data: resultData },
+    { data: squadData },
+    { data: subData },
+  ] = await Promise.all([
+    supabase
+      .from('innings')
+      .select(
+        'id, match_id, innings_number, batting_team_id, bowling_team_id, target_runs, is_super_over, super_over_round, overs_limit_override, is_completed, completion_reason, version'
+      )
+      .eq('match_id', match.id)
+      .order('innings_number', { ascending: true }),
+    supabase
+      .from('deliveries')
+      .select(
+        'id, match_id, innings_id, sequence_number, over_index, legal_ball_count, striker_id, non_striker_id, bowler_id, bat_runs, extras, extra_type, sub_extra_type, sub_extras, total_runs, is_legal_delivery, wicket_type, dismissed_player_id, dismissed_end, is_free_hit, is_voided, scorer_id, idempotency_key, recorded_at'
+      )
+      .eq('match_id', match.id)
+      .eq('is_voided', false)
+      .order('sequence_number', { ascending: true }),
+    supabase
+      .from('players')
+      .select(
+        'id, team_id, full_name, playing_role, batting_style, bowling_style, jersey_number, photo_url, linked_profile_id, is_active'
+      )
+      .in('team_id', [match.team_a_id, match.team_b_id])
+      .order('full_name', { ascending: true }),
+    supabase
+      .from('match_results')
+      .select('match_id, winner_team_id, result_summary, is_abandoned, finalized_at')
+      .eq('match_id', match.id)
+      .maybeSingle(),
+    supabase
+      .from('match_squad_members')
+      .select(
+        'id, match_id, team_id, player_id, squad_role, batting_order, is_captain, is_wicket_keeper, created_at'
+      )
+      .eq('match_id', match.id),
+    supabase
+      .from('match_substitutions')
+      .select(
+        'id, match_id, innings_id, team_id, player_out_id, player_in_id, substitution_type, over_index, legal_ball_count, reason, actor_id, is_voided, voided_at, voided_by, void_reason, replaces_substitution_id, created_at'
+      )
+      .eq('match_id', match.id)
+      .order('created_at', { ascending: true }),
+  ]);
 
   const innings = (inningsData ?? []) as InningsDbRow[];
   const deliveriesByInnings: Record<string, Delivery[]> = {};
@@ -386,9 +425,12 @@ export async function fetchPublicMatchCenter(
   }
   for (const inn of innings) {
     totalsByInnings[inn.id] = calculateInningsTotal(deliveriesByInnings[inn.id] ?? [], {
-      oversLimit: match.overs_limit,
+      oversLimit: inn.overs_limit_override ?? (inn.is_super_over ? 1 : match.overs_limit),
       playersPerSide: match.players_per_side,
       target: inn.target_runs ?? undefined,
+      powerplayOvers: parsedRules.powerplayOvers,
+      isSuperOver: Boolean(inn.is_super_over),
+      isTestMatch: match.match_format === 'Test',
     });
   }
 
@@ -398,6 +440,8 @@ export async function fetchPublicMatchCenter(
     deliveriesByInnings,
     totalsByInnings,
     players: (playerData ?? []) as PlayerRow[],
+    squadMembers: (squadData ?? []) as MatchSquadMemberRow[],
+    substitutions: (subData ?? []) as MatchSubstitutionRow[],
     result: (resultData as MatchResultDbRow | null) ?? null,
   };
 }
@@ -574,12 +618,14 @@ export async function fetchPublicTeamDetail(teamId: string): Promise<{
     await Promise.all([
       supabase
         .from('teams')
-        .select('id, name, short_name, city, logo_url, primary_color, created_at')
+        .select('id, name, short_name, city, logo_url, primary_color, description, created_at')
         .eq('id', teamId)
         .maybeSingle(),
       supabase
         .from('players')
-        .select('id, team_id, full_name, batting_style, bowling_style, jersey_number, is_active')
+        .select(
+          'id, team_id, full_name, playing_role, batting_style, bowling_style, jersey_number, photo_url, linked_profile_id, is_active'
+        )
         .eq('team_id', teamId)
         .eq('is_active', true)
         .order('full_name', { ascending: true }),
@@ -660,7 +706,7 @@ export async function fetchPublicPlayersDirectory(search = ''): Promise<{
   let query = supabase
     .from('players')
     .select(
-      'id, team_id, full_name, batting_style, bowling_style, jersey_number, is_active, team:teams(name)'
+      'id, team_id, full_name, playing_role, batting_style, bowling_style, jersey_number, photo_url, linked_profile_id, is_active, team:teams(name)'
     )
     .eq('is_active', true)
     .order('full_name', { ascending: true })
@@ -682,9 +728,12 @@ export async function fetchPublicPlayersDirectory(search = ''): Promise<{
     id: r.id,
     team_id: r.team_id,
     full_name: r.full_name,
+    playing_role: r.playing_role,
     batting_style: r.batting_style,
     bowling_style: r.bowling_style,
     jersey_number: r.jersey_number,
+    photo_url: r.photo_url,
+    linked_profile_id: r.linked_profile_id,
     is_active: r.is_active,
     teamName: r.team?.name ?? 'Free Agent',
   }));
@@ -733,7 +782,7 @@ export async function fetchPublicPlayerProfile(playerId: string): Promise<{
   const { data: playerRow, error: pErr } = await supabase
     .from('players')
     .select(
-      'id, team_id, full_name, batting_style, bowling_style, jersey_number, is_active, team:teams(id, name, short_name, city, logo_url, primary_color, created_at)'
+      'id, team_id, full_name, playing_role, batting_style, bowling_style, jersey_number, photo_url, linked_profile_id, is_active, team:teams(id, name, short_name, city, logo_url, primary_color, description, created_at)'
     )
     .eq('id', playerId)
     .maybeSingle();
@@ -746,7 +795,7 @@ export async function fetchPublicPlayerProfile(playerId: string): Promise<{
   const { data: delRows, error: dErr } = await supabase
     .from('deliveries')
     .select(
-      'id, match_id, innings_id, sequence_number, over_index, legal_ball_count, striker_id, non_striker_id, bowler_id, bat_runs, extras, extra_type, total_runs, is_legal_delivery, wicket_type, dismissed_player_id, is_free_hit, is_voided, scorer_id, idempotency_key, recorded_at'
+      'id, match_id, innings_id, sequence_number, over_index, legal_ball_count, striker_id, non_striker_id, bowler_id, bat_runs, extras, extra_type, sub_extra_type, sub_extras, total_runs, is_legal_delivery, wicket_type, dismissed_player_id, dismissed_end, is_free_hit, is_voided, scorer_id, idempotency_key, recorded_at'
     )
     .eq('is_voided', false)
     .or(`striker_id.eq.${playerId},non_striker_id.eq.${playerId},bowler_id.eq.${playerId},dismissed_player_id.eq.${playerId}`)
