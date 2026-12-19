@@ -111,6 +111,14 @@ export interface TranslationDictionary {
   highlightsTitle: string;
   markHighlightLabel: string;
   replayCapabilityNote: string;
+  homeQuickActionsLabel: string;
+  homeCreateMatchTitle: string;
+  homeCreateMatchDesc: string;
+  homeCreateMatchCta: string;
+  homeCreateTeamTitle: string;
+  homeCreateTeamDesc: string;
+  homeCreateTeamCta: string;
+  homeSignInHint: string;
 }
 
 export const TRANSLATIONS: Record<Language, TranslationDictionary> = {
@@ -232,6 +240,16 @@ export const TRANSLATIONS: Record<Language, TranslationDictionary> = {
     markHighlightLabel: 'Quick-Mark Highlight',
     replayCapabilityNote:
       'Highlight timestamps stay synced with the live scorecard. Video replay clips require connecting an external encoder replay provider.',
+    homeQuickActionsLabel: 'Get Started',
+    homeCreateMatchTitle: 'Create Match',
+    homeCreateMatchDesc:
+      'Launch the 4-step wizard with existing teams or quick-create a new team.',
+    homeCreateMatchCta: 'Start Match Setup',
+    homeCreateTeamTitle: 'Create Team',
+    homeCreateTeamDesc:
+      'Create teams and add players manually — no LocalKhela account needed.',
+    homeCreateTeamCta: 'Open Team Manager',
+    homeSignInHint: 'Sign in to continue',
   },
   bn: {
     brandName: 'LocalKhela',
@@ -351,5 +369,15 @@ export const TRANSLATIONS: Record<Language, TranslationDictionary> = {
     markHighlightLabel: 'হাইলাইট মার্ক করুন',
     replayCapabilityNote:
       'হাইলাইট সময়রেখা লাইভ স্কোরকার্ডের সাথে সিঙ্ক থাকে। ভিডিও রিপ্লে ক্লিপের জন্য এক্সটার্নাল এনকোডার রিপ্লে প্রোভাইডার প্রয়োজন।',
+    homeQuickActionsLabel: 'দ্রুত শুরু করুন',
+    homeCreateMatchTitle: 'নতুন ম্যাচ তৈরি',
+    homeCreateMatchDesc:
+      'বিদ্যমান দল দিয়ে অথবা দ্রুত নতুন দল তৈরি করে ৪ ধাপে ম্যাচ শুরু করুন।',
+    homeCreateMatchCta: 'ম্যাচ সেটআপ শুরু করুন',
+    homeCreateTeamTitle: 'নতুন দল তৈরি',
+    homeCreateTeamDesc:
+      'দল তৈরি করুন এবং অ্যাকাউন্ট ছাড়াই ম্যানুয়ালি খেলোয়াড় যোগ করুন।',
+    homeCreateTeamCta: 'টিম ম্যানেজার খুলুন',
+    homeSignInHint: 'চালিয়ে যেতে সাইন ইন করুন',
   },
 };

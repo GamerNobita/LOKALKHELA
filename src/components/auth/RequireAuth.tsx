@@ -1,7 +1,8 @@
 import React from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import { Lock, Settings } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
+import { buildAuthRedirectUrl } from '../../lib/authRedirect';
 import type { UserRole } from '../../types/database';
 import { Card } from '../ui/Card';
 import { Skeleton } from '../ui/Skeleton';
@@ -18,6 +19,8 @@ export const RequireAuth: React.FC<RequireAuthProps> = ({
   fallbackPreview,
 }) => {
   const { isConfigured, loading, user, profile, role } = useAuth();
+  const location = useLocation();
+  const loginRedirectUrl = buildAuthRedirectUrl(`${location.pathname}${location.search}`);
 
   if (!isConfigured) {
     return (
@@ -58,7 +61,7 @@ export const RequireAuth: React.FC<RequireAuthProps> = ({
           </p>
         </div>
         <Link
-          to="/auth"
+          to={loginRedirectUrl}
           className="inline-flex items-center justify-center min-h-[44px] px-6 rounded-xl bg-[#15803D] hover:bg-[#166534] text-white text-sm font-semibold"
         >
           Go to Sign In

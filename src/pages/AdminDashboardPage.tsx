@@ -107,16 +107,68 @@ type AdminTab =
   | 'overlay'
   | 'deploy-qa';
 
+const VALID_ADMIN_TABS: readonly AdminTab[] = [
+  'overview',
+  'teams',
+  'match-setup',
+  'invitations',
+  'users',
+  'streaming',
+  'overlay',
+  'deploy-qa',
+];
+
+function resolveRequestedAdminTab(
+  rawTab: string | null,
+  isPlatformAdmin: boolean
+): AdminTab | null {
+  if (!rawTab) return null;
+  if (!(VALID_ADMIN_TABS as readonly string[]).includes(rawTab)) return null;
+  if (rawTab === 'users' && !isPlatformAdmin) return null;
+  return rawTab as AdminTab;
+}
+
 export const AdminDashboardPage: React.FC = () => {
   const { t } = useLanguage();
   const { isConfigured, user, role } = useAuth();
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const requestedMatchId = searchParams.get('matchId') ?? '';
+  const requestedTabParam = searchParams.get('tab');
   const isPlatformAdmin = role === 'owner' || role === 'admin';
 
-  const [activeTab, setActiveTab] = useState<AdminTab>(() =>
-    requestedMatchId ? 'match-setup' : 'overview'
+  const [activeTab, setActiveTabState] = useState<AdminTab>(() => {
+    const resolved = resolveRequestedAdminTab(requestedTabParam, isPlatformAdmin);
+    if (resolved) return resolved;
+    return requestedMatchId ? 'match-setup' : 'overview';
+  });
+
+  const setActiveTab = useCallback(
+    (nextTab: AdminTab) => {
+      setActiveTabState(nextTab);
+      setSearchParams(
+        (prev) => {
+          const updated = new URLSearchParams(prev);
+          if (nextTab === 'overview') {
+            updated.delete('tab');
+          } else {
+            updated.set('tab', nextTab);
+          }
+          return updated;
+        },
+        { replace: true }
+      );
+    },
+    [setSearchParams]
   );
+
+  useEffect(() => {
+    const resolved = resolveRequestedAdminTab(requestedTabParam, isPlatformAdmin);
+    if (resolved) {
+      setActiveTabState(resolved);
+    } else if (!requestedTabParam && !requestedMatchId) {
+      setActiveTabState('overview');
+    }
+  }, [requestedTabParam, requestedMatchId, isPlatformAdmin]);
   const [dbTeams, setDbTeams] = useState<TeamRow[]>([]);
   const [dbTeamsWithRoster, setDbTeamsWithRoster] = useState<TeamWithRoster[]>([]);
   const [dbTournaments, setDbTournaments] = useState<TournamentRow[]>([]);

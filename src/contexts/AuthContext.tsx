@@ -1,6 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import type { Session, User } from '@supabase/supabase-js';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
+import { buildAuthRedirectUrl, getSafeRedirectPath } from '../lib/authRedirect';
 import type { Profile, UserRole } from '../types/database';
 
 interface AuthResult {
@@ -15,7 +16,12 @@ interface AuthContextValue {
   profile: Profile | null;
   role: UserRole;
   signInWithEmail: (email: string, password: string) => Promise<AuthResult>;
-  signUpWithEmail: (email: string, password: string, displayName: string) => Promise<AuthResult>;
+  signUpWithEmail: (
+    email: string,
+    password: string,
+    displayName: string,
+    redirectPath?: string
+  ) => Promise<AuthResult>;
   signInWithGoogle: (redirectPath?: string) => Promise<AuthResult>;
   sendPasswordReset: (email: string) => Promise<AuthResult>;
   updateProfile: (updates: { display_name: string; preferred_language: 'en' | 'bn' }) => Promise<AuthResult>;
@@ -88,10 +94,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const signUpWithEmail = async (
     email: string,
     password: string,
-    displayName: string
+    displayName: string,
+    redirectPath?: string
   ): Promise<AuthResult> => {
     if (!supabase) return { error: 'Supabase environment variables are not configured.' };
-    const redirectTo = `${window.location.origin}/auth`;
+    const safePath = getSafeRedirectPath(redirectPath, '/profile');
+    const redirectTo = redirectPath
+      ? `${window.location.origin}${buildAuthRedirectUrl(safePath)}`
+      : `${window.location.origin}/auth`;
     const { error } = await supabase.auth.signUp({
       email: email.trim(),
       password,
@@ -107,10 +117,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const signInWithGoogle = async (redirectPath?: string): Promise<AuthResult> => {
     if (!supabase) return { error: 'Supabase environment variables are not configured.' };
-    const safePath =
-      redirectPath && redirectPath.startsWith('/') && !redirectPath.startsWith('//')
-        ? redirectPath
-        : '/profile';
+    const safePath = getSafeRedirectPath(redirectPath, '/profile');
     const redirectTo = `${window.location.origin}${safePath}`;
     const { error } = await supabase.auth.signInWithOAuth({
       provider: 'google',

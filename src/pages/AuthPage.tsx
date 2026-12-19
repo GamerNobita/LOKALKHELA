@@ -1,19 +1,13 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { KeyRound, LogIn, Mail, UserPlus, Info } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
+import { getSafeRedirectPath } from '../lib/authRedirect';
 import { Card } from '../components/ui/Card';
 import { Button } from '../components/ui/Button';
 import { Input } from '../components/ui/Input';
 
 type AuthMode = 'signin' | 'signup' | 'reset';
-
-function getSafeRedirectPath(raw: string | null): string {
-  if (!raw || !raw.startsWith('/') || raw.startsWith('//')) {
-    return '/profile';
-  }
-  return raw;
-}
 
 export const AuthPage: React.FC = () => {
   const {
@@ -27,7 +21,15 @@ export const AuthPage: React.FC = () => {
   } = useAuth();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
-  const redirectTarget = getSafeRedirectPath(searchParams.get('redirect'));
+  const rawRedirect = searchParams.get('redirect');
+  const redirectTarget = getSafeRedirectPath(rawRedirect);
+  const hasExplicitRedirect = Boolean(rawRedirect && redirectTarget !== '/profile');
+
+  useEffect(() => {
+    if (user && hasExplicitRedirect) {
+      navigate(redirectTarget, { replace: true });
+    }
+  }, [user, hasExplicitRedirect, redirectTarget, navigate]);
 
   const [mode, setMode] = useState<AuthMode>('signin');
   const [email, setEmail] = useState('');
@@ -52,7 +54,12 @@ export const AuthPage: React.FC = () => {
           navigate(redirectTarget);
         }
       } else if (mode === 'signup') {
-        const res = await signUpWithEmail(email, password, displayName || 'LocalKhela User');
+        const res = await signUpWithEmail(
+          email,
+          password,
+          displayName || 'LocalKhela User',
+          hasExplicitRedirect ? redirectTarget : undefined
+        );
         if (res.error) {
           setErrorMsg(res.error);
         } else {
@@ -94,10 +101,10 @@ export const AuthPage: React.FC = () => {
         </p>
         <div className="flex justify-center gap-3 pt-2">
           <Link
-            to="/profile"
+            to={hasExplicitRedirect ? redirectTarget : '/profile'}
             className="inline-flex items-center justify-center min-h-[44px] px-5 rounded-xl bg-[#15803D] hover:bg-[#166534] text-white text-sm font-semibold"
           >
-            Open Profile
+            {hasExplicitRedirect ? 'Continue' : 'Open Profile'}
           </Link>
           <Link
             to="/"

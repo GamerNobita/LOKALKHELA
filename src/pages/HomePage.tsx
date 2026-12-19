@@ -1,7 +1,23 @@
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowRight, Globe, Smartphone, Radio, Search, Users, Trophy } from 'lucide-react';
+import {
+  ArrowRight,
+  CalendarPlus,
+  Globe,
+  Lock,
+  Radio,
+  Search,
+  Smartphone,
+  Trophy,
+  Users,
+} from 'lucide-react';
 import { useLanguage } from '../i18n/LanguageContext';
+import { useAuth } from '../contexts/AuthContext';
+import {
+  MATCH_SETUP_ROUTE,
+  resolveActionTarget,
+  TEAM_MANAGER_ROUTE,
+} from '../lib/authRedirect';
 import {
   fetchPublicMatchesDirectory,
   type PublicMatchCardModel,
@@ -18,10 +34,25 @@ const HERO_IMAGE_PATH = '/src/assets/images/hero_cricket_ground_1795695324754.jp
 
 export const HomePage: React.FC = () => {
   const { language, setLanguage, t } = useLanguage();
+  const { isConfigured, loading: authLoading, user } = useAuth();
   const [heroImgFailed, setHeroImgFailed] = useState(false);
   const [matches, setMatches] = useState<PublicMatchCardModel[]>([]);
   const [isSampleData, setIsSampleData] = useState(false);
   const [loading, setLoading] = useState(true);
+
+  const isGuestOnConfiguredApp = isConfigured && !authLoading && !user;
+  const createMatchHref = resolveActionTarget({
+    targetPath: MATCH_SETUP_ROUTE,
+    isConfigured,
+    isAuthenticated: Boolean(user),
+    authLoading,
+  });
+  const createTeamHref = resolveActionTarget({
+    targetPath: TEAM_MANAGER_ROUTE,
+    isConfigured,
+    isAuthenticated: Boolean(user),
+    authLoading,
+  });
 
   useEffect(() => {
     let active = true;
@@ -129,7 +160,7 @@ export const HomePage: React.FC = () => {
             </div>
           </div>
 
-          <div className="lg:col-span-5 relative min-h-[220px] lg:min-h-full bg-[#0B1324]">
+          <div className="lg:col-span-5 relative min-h-[168px] lg:min-h-full bg-[#0B1324]">
             {!heroImgFailed ? (
               <img
                 src={HERO_IMAGE_PATH}
@@ -151,6 +182,73 @@ export const HomePage: React.FC = () => {
             />
           </div>
         </div>
+      </section>
+
+      {/* Primary Action Cards: Create Match & Create Team */}
+      <section aria-label={t.homeQuickActionsLabel} className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <Link
+          to={createMatchHref}
+          className="group flex flex-col justify-between gap-4 rounded-2xl border border-[#22C55E]/35 bg-gradient-to-br from-[#14532D]/50 via-[#111C33] to-[#111C33] p-5 sm:p-6 transition-colors hover:border-[#22C55E]/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#22C55E]"
+        >
+          <div className="flex items-start gap-4">
+            <div className="w-12 h-12 rounded-xl bg-[#15803D] text-white flex items-center justify-center shrink-0">
+              <CalendarPlus className="w-6 h-6" aria-hidden="true" />
+            </div>
+            <div className="space-y-1 min-w-0">
+              <h2 className="font-display text-xl sm:text-2xl font-bold text-white group-hover:text-[#86EFAC] transition-colors">
+                {t.homeCreateMatchTitle}
+              </h2>
+              <p className="text-xs sm:text-sm text-[#CBD5E1] leading-relaxed">
+                {t.homeCreateMatchDesc}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between gap-3 pt-1">
+            <span className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 rounded-xl bg-[#15803D] group-hover:bg-[#166534] text-white text-sm font-semibold transition-colors whitespace-nowrap">
+              <span>{t.homeCreateMatchCta}</span>
+              <ArrowRight className="w-4 h-4 shrink-0" aria-hidden="true" />
+            </span>
+            {isGuestOnConfiguredApp && (
+              <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#CBD5E1] whitespace-nowrap">
+                <Lock className="w-3.5 h-3.5 text-[#22C55E] shrink-0" aria-hidden="true" />
+                <span>{t.homeSignInHint}</span>
+              </span>
+            )}
+          </div>
+        </Link>
+
+        <Link
+          to={createTeamHref}
+          className="group flex flex-col justify-between gap-4 rounded-2xl border border-white/15 bg-[#111C33] p-5 sm:p-6 transition-colors hover:border-[#22C55E]/50 hover:bg-[#14223D] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#22C55E]"
+        >
+          <div className="flex items-start gap-4">
+            <div className="w-12 h-12 rounded-xl bg-[#172542] border border-[#22C55E]/30 text-[#22C55E] flex items-center justify-center shrink-0">
+              <Users className="w-6 h-6" aria-hidden="true" />
+            </div>
+            <div className="space-y-1 min-w-0">
+              <h2 className="font-display text-xl sm:text-2xl font-bold text-white group-hover:text-[#4ADE80] transition-colors">
+                {t.homeCreateTeamTitle}
+              </h2>
+              <p className="text-xs sm:text-sm text-[#CBD5E1] leading-relaxed">
+                {t.homeCreateTeamDesc}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between gap-3 pt-1">
+            <span className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 rounded-xl bg-[#172542] group-hover:bg-[#1E3259] border border-white/10 text-white text-sm font-semibold transition-colors whitespace-nowrap">
+              <span>{t.homeCreateTeamCta}</span>
+              <ArrowRight className="w-4 h-4 shrink-0" aria-hidden="true" />
+            </span>
+            {isGuestOnConfiguredApp && (
+              <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#CBD5E1] whitespace-nowrap">
+                <Lock className="w-3.5 h-3.5 text-[#22C55E] shrink-0" aria-hidden="true" />
+                <span>{t.homeSignInHint}</span>
+              </span>
+            )}
+          </div>
+        </Link>
       </section>
 
       {/* Featured Match Spotlight */}
