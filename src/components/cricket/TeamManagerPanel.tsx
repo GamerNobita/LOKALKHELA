@@ -1,13 +1,25 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRightLeft,
   Edit3,
   Plus,
+  RefreshCw,
   Trash2,
   UserPlus,
   Users,
 } from 'lucide-react';
 import { useLanguage } from '../../i18n/LanguageContext';
+import {
+  applyAddedPlayer,
+  applyCreatedTeam,
+  applyRemovedPlayer,
+  applyTransferredPlayer,
+  applyUpdatedPlayer,
+  applyUpdatedTeam,
+  createLatestRequestGuard,
+  preserveSelectedTeamId,
+  shouldShowInitialTeamLoader,
+} from '../../lib/teamState';
 import {
   canUserManagePlayer,
   canUserManageTeam,
@@ -35,7 +47,8 @@ interface TeamManagerPanelProps {
   isConfigured: boolean;
   userId?: string | null;
   isPlatformAdmin?: boolean;
-  onTeamsUpdated?: (teams: TeamRow[]) => void;
+  initialTeams?: TeamWithRoster[];
+  onTeamsUpdated?: (teams: TeamWithRoster[]) => void;
 }
 
 const TEAM_COLORS = ['#15803D', '#0EA5E9', '#D97706', '#DC2626', '#7C3AED', '#0F766E'];
@@ -157,18 +170,38 @@ export const TeamManagerPanel: React.FC<TeamManagerPanelProps> = ({
   isConfigured,
   userId,
   isPlatformAdmin = false,
+  initialTeams,
   onTeamsUpdated,
 }) => {
   const { t } = useLanguage();
+  const hasSeededInitialTeams = Boolean(initialTeams && initialTeams.length > 0);
   const [teams, setTeams] = useState<TeamWithRoster[]>(() =>
-    isConfigured ? [] : LOCAL_SEED_TEAMS
+    isConfigured ? (initialTeams ?? []) : LOCAL_SEED_TEAMS
   );
-  const [loading, setLoading] = useState<boolean>(isConfigured);
-  const [selectedTeamId, setSelectedTeamId] = useState<string>(
-    isConfigured ? '' : LOCAL_SEED_TEAMS[0].id
+  const [isInitialLoading, setIsInitialLoading] = useState<boolean>(
+    isConfigured && !hasSeededInitialTeams
+  );
+  const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
+  const [selectedTeamId, setSelectedTeamId] = useState<string>(() =>
+    isConfigured ? (initialTeams?.[0]?.id ?? '') : LOCAL_SEED_TEAMS[0].id
   );
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  // Refs keep callbacks and latest request tracking stable across parent re-renders
+  const onTeamsUpdatedRef = useRef(onTeamsUpdated);
+  onTeamsUpdatedRef.current = onTeamsUpdated;
+  const teamsRef = useRef<TeamWithRoster[]>(teams);
+  teamsRef.current = teams;
+  const hasLoadedRef = useRef<boolean>(!isConfigured || hasSeededInitialTeams);
+  const requestGuardRef = useRef(createLatestRequestGuard());
+  const mountedRef = useRef<boolean>(true);
+
+  const commitTeams = useCallback((nextTeams: TeamWithRoster[]) => {
+    teamsRef.current = nextTeams;
+    setTeams(nextTeams);
+    onTeamsUpdatedRef.current?.(nextTeams);
+  }, []);
 
   // Create / Edit Team form state
   const [editingTeamId, setEditingTeamId] = useState<string | null>(null);
@@ -193,26 +226,48 @@ export const TeamManagerPanel: React.FC<TeamManagerPanelProps> = ({
   // Transfer modal state
   const [transferTargetByPlayer, setTransferTargetByPlayer] = useState<Record<string, string>>({});
 
-  const loadTeams = useCallback(async () => {
-    if (!isConfigured) return;
-    setLoading(true);
-    try {
-      const list = await fetchTeamsWithPlayers();
-      setTeams(list);
-      onTeamsUpdated?.(list);
-      setSelectedTeamId((prev) =>
-        prev && list.some((tm) => tm.id === prev) ? prev : list[0]?.id ?? ''
-      );
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to load teams.');
-    } finally {
-      setLoading(false);
-    }
-  }, [isConfigured, onTeamsUpdated]);
+  const loadTeams = useCallback(
+    async (options?: { background?: boolean }) => {
+      if (!isConfigured) return;
+      const seq = requestGuardRef.current.next();
+      const useBlockingLoader =
+        !options?.background && !hasLoadedRef.current && teamsRef.current.length === 0;
+
+      if (useBlockingLoader) {
+        setIsInitialLoading(true);
+      } else {
+        setIsRefreshing(true);
+      }
+
+      try {
+        const list = await fetchTeamsWithPlayers();
+        if (!mountedRef.current || !requestGuardRef.current.isLatest(seq)) return;
+        hasLoadedRef.current = true;
+        commitTeams(list);
+        setSelectedTeamId((prev) => preserveSelectedTeamId(list, prev));
+      } catch (err) {
+        if (!mountedRef.current || !requestGuardRef.current.isLatest(seq)) return;
+        setErrorMsg(err instanceof Error ? err.message : 'Unable to load teams.');
+      } finally {
+        if (mountedRef.current && requestGuardRef.current.isLatest(seq)) {
+          setIsInitialLoading(false);
+          setIsRefreshing(false);
+        }
+      }
+    },
+    [isConfigured, commitTeams]
+  );
 
   useEffect(() => {
-    loadTeams();
-  }, [loadTeams]);
+    mountedRef.current = true;
+    if (isConfigured) {
+      // Quietly refresh if parent already supplied seeded teams; show loader only on cold empty mount
+      loadTeams({ background: hasLoadedRef.current });
+    }
+    return () => {
+      mountedRef.current = false;
+    };
+  }, [isConfigured, loadTeams]);
 
   const selectedTeam = useMemo(
     () => teams.find((tm) => tm.id === selectedTeamId) ?? teams[0] ?? null,
@@ -273,21 +328,20 @@ export const TeamManagerPanel: React.FC<TeamManagerPanelProps> = ({
 
       if (!isConfigured) {
         if (editingTeamId) {
-          setTeams((prev) =>
-            prev.map((tm) =>
-              tm.id === editingTeamId
-                ? {
-                    ...tm,
-                    ...parsed,
-                    logo_url: parsed.logo_url ?? null,
-                  }
-                : tm
-            )
-          );
+          const existing = teamsRef.current.find((tm) => tm.id === editingTeamId);
+          if (existing) {
+            commitTeams(
+              applyUpdatedTeam(teamsRef.current, {
+                ...existing,
+                ...parsed,
+                logo_url: parsed.logo_url ?? null,
+              })
+            );
+          }
           setStatusMsg(`Updated "${parsed.name}" in preview mode.`);
         } else {
           const newId = `local-team-${Date.now()}`;
-          const newTeam: TeamWithRoster = {
+          const newTeam: TeamRow = {
             id: newId,
             name: parsed.name,
             short_name: parsed.short_name,
@@ -297,9 +351,8 @@ export const TeamManagerPanel: React.FC<TeamManagerPanelProps> = ({
             description: parsed.description,
             created_by: 'local-user',
             created_at: new Date().toISOString(),
-            players: [],
           };
-          setTeams((prev) => [...prev, newTeam]);
+          commitTeams(applyCreatedTeam(teamsRef.current, newTeam));
           setSelectedTeamId(newId);
           setStatusMsg(`Created team "${parsed.name}". Add players below without needing accounts.`);
         }
@@ -309,12 +362,12 @@ export const TeamManagerPanel: React.FC<TeamManagerPanelProps> = ({
 
       if (editingTeamId) {
         const updated = await updateTeamRich(editingTeamId, parsed);
-        await loadTeams();
+        commitTeams(applyUpdatedTeam(teamsRef.current, updated));
         setSelectedTeamId(updated.id);
         setStatusMsg(`Team "${updated.name}" updated.`);
       } else {
         const created = await createTeamRich(parsed);
-        await loadTeams();
+        commitTeams(applyCreatedTeam(teamsRef.current, created));
         setSelectedTeamId(created.id);
         setStatusMsg(`Team "${created.name}" (${created.short_name}) created. Add players below!`);
       }
@@ -363,28 +416,20 @@ export const TeamManagerPanel: React.FC<TeamManagerPanelProps> = ({
 
       if (!isConfigured) {
         if (editingPlayerId) {
-          setTeams((prev) =>
-            prev.map((tm) =>
-              tm.id === selectedTeam.id
-                ? {
-                    ...tm,
-                    players: tm.players.map((pl) =>
-                      pl.id === editingPlayerId
-                        ? {
-                            ...pl,
-                            full_name: payload.full_name,
-                            playing_role: payload.playing_role,
-                            batting_style: payload.batting_style ?? null,
-                            bowling_style: payload.bowling_style ?? null,
-                            jersey_number: payload.jersey_number ?? null,
-                            photo_url: payload.photo_url ?? null,
-                          }
-                        : pl
-                    ),
-                  }
-                : tm
-            )
-          );
+          const existingPlayer = selectedTeam.players.find((pl) => pl.id === editingPlayerId);
+          if (existingPlayer) {
+            commitTeams(
+              applyUpdatedPlayer(teamsRef.current, selectedTeam.id, {
+                ...existingPlayer,
+                full_name: payload.full_name,
+                playing_role: payload.playing_role,
+                batting_style: payload.batting_style ?? null,
+                bowling_style: payload.bowling_style ?? null,
+                jersey_number: payload.jersey_number ?? null,
+                photo_url: payload.photo_url ?? null,
+              })
+            );
+          }
           setStatusMsg(`Updated player "${payload.full_name}".`);
         } else {
           const newPl: PlayerRow = {
@@ -400,11 +445,7 @@ export const TeamManagerPanel: React.FC<TeamManagerPanelProps> = ({
             created_by: 'local-user',
             is_active: true,
           };
-          setTeams((prev) =>
-            prev.map((tm) =>
-              tm.id === selectedTeam.id ? { ...tm, players: [...tm.players, newPl] } : tm
-            )
-          );
+          commitTeams(applyAddedPlayer(teamsRef.current, selectedTeam.id, newPl));
           setStatusMsg(`Added "${payload.full_name}" to ${selectedTeam.name} (no login required).`);
         }
         resetPlayerForm();
@@ -412,14 +453,19 @@ export const TeamManagerPanel: React.FC<TeamManagerPanelProps> = ({
       }
 
       if (editingPlayerId) {
-        await updateStandalonePlayer(editingPlayerId, payload, selectedTeam.players);
-        setStatusMsg(`Updated player "${payload.full_name}".`);
+        const updatedPlayer = await updateStandalonePlayer(
+          editingPlayerId,
+          payload,
+          selectedTeam.players
+        );
+        commitTeams(applyUpdatedPlayer(teamsRef.current, selectedTeam.id, updatedPlayer));
+        setStatusMsg(`Updated player "${updatedPlayer.full_name}".`);
       } else {
-        await createStandalonePlayer(payload, selectedTeam.players);
-        setStatusMsg(`Added "${payload.full_name}" to ${selectedTeam.name}.`);
+        const createdPlayer = await createStandalonePlayer(payload, selectedTeam.players);
+        commitTeams(applyAddedPlayer(teamsRef.current, selectedTeam.id, createdPlayer));
+        setStatusMsg(`Added "${createdPlayer.full_name}" to ${selectedTeam.name}.`);
       }
       resetPlayerForm();
-      await loadTeams();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to save player.');
     } finally {
@@ -434,20 +480,14 @@ export const TeamManagerPanel: React.FC<TeamManagerPanelProps> = ({
 
     try {
       if (!isConfigured) {
-        setTeams((prev) =>
-          prev.map((tm) =>
-            tm.id === selectedTeam.id
-              ? { ...tm, players: tm.players.filter((p) => p.id !== player.id) }
-              : tm
-          )
-        );
+        commitTeams(applyRemovedPlayer(teamsRef.current, selectedTeam.id, player.id));
         setStatusMsg(`Removed "${player.full_name}" from ${selectedTeam.name}.`);
         return;
       }
 
       await removePlayerFromTeam(player.id);
+      commitTeams(applyRemovedPlayer(teamsRef.current, selectedTeam.id, player.id));
       setStatusMsg(`Removed "${player.full_name}" from ${selectedTeam.name}.`);
-      await loadTeams();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to remove player.');
     }
@@ -460,7 +500,7 @@ export const TeamManagerPanel: React.FC<TeamManagerPanelProps> = ({
     setStatusMsg(null);
 
     try {
-      const targetTeam = teams.find((tm) => tm.id === targetId);
+      const targetTeam = teamsRef.current.find((tm) => tm.id === targetId);
       if (targetTeam) {
         const dup = detectDuplicatePlayers(targetTeam.players, player.full_name, player.jersey_number);
         if (dup.hasDuplicateName || dup.hasDuplicateJersey) {
@@ -469,27 +509,18 @@ export const TeamManagerPanel: React.FC<TeamManagerPanelProps> = ({
       }
 
       if (!isConfigured) {
-        setTeams((prev) =>
-          prev.map((tm) => {
-            if (tm.id === selectedTeam.id) {
-              return { ...tm, players: tm.players.filter((p) => p.id !== player.id) };
-            }
-            if (tm.id === targetId) {
-              return {
-                ...tm,
-                players: [...tm.players, { ...player, team_id: targetId }],
-              };
-            }
-            return tm;
-          })
+        commitTeams(
+          applyTransferredPlayer(teamsRef.current, selectedTeam.id, targetId, player)
         );
         setStatusMsg(`Transferred "${player.full_name}" to ${targetTeam?.name ?? 'destination team'}.`);
         return;
       }
 
       await transferPlayerToTeam(player.id, targetId);
+      commitTeams(
+        applyTransferredPlayer(teamsRef.current, selectedTeam.id, targetId, player)
+      );
       setStatusMsg(`Transferred "${player.full_name}" to ${targetTeam?.name ?? 'destination team'}.`);
-      await loadTeams();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to transfer player.');
     }
@@ -641,19 +672,43 @@ export const TeamManagerPanel: React.FC<TeamManagerPanelProps> = ({
 
           {/* Directory of Existing Teams */}
           <Card className="w-full min-w-0 space-y-3">
-            <div className="flex items-center justify-between gap-2 min-w-0">
+            <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
               <h3 className="text-sm font-semibold text-white flex items-center gap-2 min-w-0">
                 <Users className="w-4 h-4 text-[#22C55E] shrink-0" aria-hidden="true" />
                 <span className="break-words">Select Team to Manage Roster</span>
               </h3>
+              {isConfigured && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    loadTeams({ background: true });
+                  }}
+                  disabled={isInitialLoading || isRefreshing}
+                  aria-label="Refresh teams list"
+                  className="inline-flex items-center gap-1.5 min-h-[32px] px-2 rounded-lg text-[11px] font-medium text-[#94A3B8] hover:text-white hover:bg-white/5 disabled:opacity-60 shrink-0"
+                >
+                  <RefreshCw
+                    className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin text-[#22C55E]' : ''}`}
+                    aria-hidden="true"
+                  />
+                  <span>{isRefreshing ? 'Syncing...' : 'Refresh'}</span>
+                </button>
+              )}
             </div>
 
-            {loading ? (
-              <p className="text-xs text-[#94A3B8]">Loading teams...</p>
-            ) : teams.length === 0 ? (
-              <p className="text-xs text-[#94A3B8]">No teams yet. Create your first club above.</p>
-            ) : (
-              <ul className="space-y-2 lg:max-h-80 lg:overflow-y-auto lg:pr-1 min-w-0">
+            <div className="min-h-[72px] min-w-0">
+              {shouldShowInitialTeamLoader({
+                isInitialLoading,
+                hasLoadedOnce: hasLoadedRef.current,
+                teamCount: teams.length,
+              }) ? (
+                <p className="text-xs text-[#94A3B8] py-4">Loading teams...</p>
+              ) : teams.length === 0 ? (
+                <p className="text-xs text-[#94A3B8] py-4">
+                  No teams yet. Create your first club above.
+                </p>
+              ) : (
+                <ul className="space-y-2 lg:max-h-80 lg:overflow-y-auto lg:pr-1 min-w-0">
                 {teams.map((tm) => {
                   const selected = selectedTeam?.id === tm.id;
                   const owned = canUserManageTeam(tm, effectiveUserId, isPlatformAdmin);
@@ -708,8 +763,9 @@ export const TeamManagerPanel: React.FC<TeamManagerPanelProps> = ({
                     </li>
                   );
                 })}
-              </ul>
-            )}
+                </ul>
+              )}
+            </div>
           </Card>
         </div>
 

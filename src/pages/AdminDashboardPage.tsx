@@ -131,6 +131,7 @@ function resolveRequestedAdminTab(
 export const AdminDashboardPage: React.FC = () => {
   const { t } = useLanguage();
   const { isConfigured, user, role } = useAuth();
+  const userId = user?.id ?? null;
   const [searchParams, setSearchParams] = useSearchParams();
   const requestedMatchId = searchParams.get('matchId') ?? '';
   const requestedTabParam = searchParams.get('tab');
@@ -279,20 +280,25 @@ export const AdminDashboardPage: React.FC = () => {
     [requestedMatchId]
   );
 
+  const handleTeamsUpdated = useCallback((list: TeamWithRoster[]) => {
+    setDbTeamsWithRoster(list);
+    setDbTeams(list);
+  }, []);
+
   const loadOwnedMatchesAndHistory = useCallback(
     async (preferredMatchId?: string) => {
-      if (!isConfigured || !user) return [];
+      if (!isConfigured || !userId) return [];
       const [rawOwned, history] = await Promise.all([
-        fetchMyOwnedMatches(user.id),
-        fetchMyMatchHistory(user.id),
+        fetchMyOwnedMatches(userId),
+        fetchMyMatchHistory(userId),
       ]);
-      const ownedRows = filterOwnedMatchesForManagement(rawOwned, user.id);
+      const ownedRows = filterOwnedMatchesForManagement(rawOwned, userId);
       setDbMatches(ownedRows);
       setMatchHistory(history);
       syncMatchSelectors(ownedRows, preferredMatchId);
       return ownedRows;
     },
-    [isConfigured, user, syncMatchSelectors]
+    [isConfigured, userId, syncMatchSelectors]
   );
 
   const loadManagedMatchInnings = useCallback(
@@ -326,9 +332,9 @@ export const AdminDashboardPage: React.FC = () => {
   }, [isConfigured]);
 
   useEffect(() => {
-    if (!isConfigured || !user) return;
+    if (!isConfigured || !userId) return;
     loadOwnedMatchesAndHistory().catch((err: Error) => setSetupErrorMsg(err.message));
-  }, [isConfigured, user, loadOwnedMatchesAndHistory]);
+  }, [isConfigured, userId, loadOwnedMatchesAndHistory]);
 
   useEffect(() => {
     if (activeTab === 'users' && isConfigured && isPlatformAdmin) {
@@ -339,9 +345,9 @@ export const AdminDashboardPage: React.FC = () => {
         .finally(() => setProfilesLoading(false));
     }
     if (
-      (activeTab === 'overview' || activeTab === 'teams' || activeTab === 'match-setup') &&
+      (activeTab === 'overview' || activeTab === 'match-setup') &&
       isConfigured &&
-      user
+      userId
     ) {
       Promise.all([fetchTeamsWithPlayers(), fetchTournaments(), loadOwnedMatchesAndHistory()])
         .then(async ([teamsWithRoster, tournaments, ownedRows]) => {
@@ -359,7 +365,7 @@ export const AdminDashboardPage: React.FC = () => {
     if (
       (activeTab === 'invitations' || activeTab === 'streaming' || activeTab === 'overlay') &&
       isConfigured &&
-      user
+      userId
     ) {
       loadOwnedMatchesAndHistory().catch((err: Error) => {
         setInviteStatusMsg(err.message);
@@ -369,7 +375,7 @@ export const AdminDashboardPage: React.FC = () => {
   }, [
     activeTab,
     isConfigured,
-    user,
+    userId,
     isPlatformAdmin,
     loadOwnedMatchesAndHistory,
   ]);
@@ -785,11 +791,10 @@ export const AdminDashboardPage: React.FC = () => {
       {activeTab === 'teams' && (
         <TeamManagerPanel
           isConfigured={isConfigured}
-          userId={user?.id}
+          userId={userId}
           isPlatformAdmin={isPlatformAdmin}
-          onTeamsUpdated={(list) => {
-            setDbTeams(list);
-          }}
+          initialTeams={dbTeamsWithRoster}
+          onTeamsUpdated={handleTeamsUpdated}
         />
       )}
 
