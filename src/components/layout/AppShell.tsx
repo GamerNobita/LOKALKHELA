@@ -25,7 +25,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
   const showInstallInMobileHeader = !isInstalled && (isInstallable || isIOS);
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#0B1324] text-[#F8FAFC]">
+    <div className="min-h-screen w-full max-w-full overflow-x-clip flex flex-col bg-[#0B1324] text-[#F8FAFC]">
       {/* Desktop Header — Strict 3-zone Top Bar Contract */}
       <header className="hidden md:block sticky top-0 z-30 bg-[#0B1324]/95 backdrop-blur-md border-b border-white/10">
         <div className="max-w-7xl mx-auto px-6 h-16 flex items-center justify-between gap-8">
@@ -93,7 +93,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
       </header>
 
       {/* Main Content Viewport */}
-      <main className="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 py-5 sm:py-8 pb-20 md:pb-12">
+      <main className="flex-1 w-full min-w-0 max-w-7xl mx-auto px-4 sm:px-6 py-5 sm:py-8 pb-20 md:pb-12">
         {children}
       </main>
 

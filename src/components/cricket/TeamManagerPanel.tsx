@@ -496,13 +496,13 @@ export const TeamManagerPanel: React.FC<TeamManagerPanelProps> = ({
   };
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-        <div>
+    <div className="w-full min-w-0 max-w-full space-y-6">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 min-w-0">
+        <div className="min-w-0">
           <h2 className="text-lg font-semibold text-white">{t.teamCreatorTitle}</h2>
-          <p className="text-xs text-[#94A3B8]">{t.teamCreatorSubtitle}</p>
+          <p className="text-xs text-[#94A3B8] break-words">{t.teamCreatorSubtitle}</p>
         </div>
-        <span className="text-xs font-mono tabular-nums text-[#22C55E]">
+        <span className="text-xs font-mono tabular-nums text-[#22C55E] shrink-0">
           {teams.length} {teams.length === 1 ? 'team' : 'teams'}
         </span>
       </div>
@@ -524,29 +524,29 @@ export const TeamManagerPanel: React.FC<TeamManagerPanelProps> = ({
         </p>
       )}
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* Left: Create / Edit Team + Team Switcher */}
-        <div className="lg:col-span-5 space-y-5">
-          <Card className="space-y-4">
-            <div className="flex items-center justify-between gap-2">
-              <h3 className="text-sm font-semibold text-white flex items-center gap-2">
-                <Plus className="w-4 h-4 text-[#22C55E]" aria-hidden="true" />
-                <span>{editingTeamId ? 'Edit Team Details' : 'Create New Team'}</span>
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 lg:gap-6 items-start w-full min-w-0">
+        {/* Left (Desktop) / First (Mobile & Tablet): Create / Edit Team + Team Switcher */}
+        <div className="w-full min-w-0 lg:col-span-5 space-y-5">
+          <Card className="w-full min-w-0 space-y-4 scroll-mt-20">
+            <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+              <h3 className="text-sm font-semibold text-white flex items-center gap-2 min-w-0">
+                <Plus className="w-4 h-4 text-[#22C55E] shrink-0" aria-hidden="true" />
+                <span className="break-words">{editingTeamId ? 'Edit Team Details' : 'Create New Team'}</span>
               </h3>
               {editingTeamId && (
                 <button
                   type="button"
                   onClick={resetTeamForm}
-                  className="text-xs text-[#94A3B8] hover:text-white underline"
+                  className="text-xs text-[#94A3B8] hover:text-white underline shrink-0"
                 >
                   Cancel Edit
                 </button>
               )}
             </div>
 
-            <form onSubmit={handleSaveTeam} className="space-y-3">
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div className="sm:col-span-2">
+            <form onSubmit={handleSaveTeam} className="space-y-3 min-w-0">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 min-w-0">
+                <div className="sm:col-span-2 min-w-0">
                   <Input
                     id="tm-name"
                     label="Team Name *"
@@ -572,7 +572,7 @@ export const TeamManagerPanel: React.FC<TeamManagerPanelProps> = ({
                 />
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 min-w-0">
                 <Input
                   id="tm-city"
                   label="Location / Ground"
@@ -590,16 +590,16 @@ export const TeamManagerPanel: React.FC<TeamManagerPanelProps> = ({
                 />
               </div>
 
-              <div className="space-y-1.5">
+              <div className="space-y-1.5 min-w-0">
                 <span className="block text-xs text-[#94A3B8]">Team Kit Color</span>
-                <div className="flex flex-wrap items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2 min-w-0">
                   {TEAM_COLORS.map((hex) => (
                     <button
                       key={hex}
                       type="button"
                       aria-label={`Select color ${hex}`}
                       onClick={() => setTeamColor(hex)}
-                      className={`w-9 h-9 rounded-lg border-2 transition-transform ${
+                      className={`w-9 h-9 rounded-lg border-2 shrink-0 transition-transform ${
                         teamColor === hex ? 'border-white scale-105' : 'border-transparent opacity-80'
                       }`}
                       style={{ backgroundColor: hex }}
@@ -610,7 +610,7 @@ export const TeamManagerPanel: React.FC<TeamManagerPanelProps> = ({
                     aria-label="Custom team hex color"
                     value={teamColor}
                     onChange={(e) => setTeamColor(e.target.value)}
-                    className="w-24 min-h-[36px] rounded-lg bg-[#0B1324] border border-white/15 px-2 font-mono text-xs text-white"
+                    className="w-full max-w-[7.5rem] min-w-0 min-h-[40px] rounded-lg bg-[#0B1324] border border-white/15 px-2.5 font-mono text-base sm:text-xs text-white"
                   />
                 </div>
               </div>
@@ -623,7 +623,13 @@ export const TeamManagerPanel: React.FC<TeamManagerPanelProps> = ({
                 placeholder="Neighborhood tennis-ball / tape-ball club"
               />
 
-              <Button type="submit" variant="primary" size="md" disabled={savingTeam || !teamName.trim()}>
+              <Button
+                type="submit"
+                variant="primary"
+                size="md"
+                className="w-full sm:w-auto"
+                disabled={savingTeam || !teamName.trim()}
+              >
                 {savingTeam
                   ? 'Saving...'
                   : editingTeamId
@@ -634,11 +640,11 @@ export const TeamManagerPanel: React.FC<TeamManagerPanelProps> = ({
           </Card>
 
           {/* Directory of Existing Teams */}
-          <Card className="space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <h3 className="text-sm font-semibold text-white flex items-center gap-2">
-                <Users className="w-4 h-4 text-[#22C55E]" aria-hidden="true" />
-                <span>Select Team to Manage Roster</span>
+          <Card className="w-full min-w-0 space-y-3">
+            <div className="flex items-center justify-between gap-2 min-w-0">
+              <h3 className="text-sm font-semibold text-white flex items-center gap-2 min-w-0">
+                <Users className="w-4 h-4 text-[#22C55E] shrink-0" aria-hidden="true" />
+                <span className="break-words">Select Team to Manage Roster</span>
               </h3>
             </div>
 
@@ -647,27 +653,29 @@ export const TeamManagerPanel: React.FC<TeamManagerPanelProps> = ({
             ) : teams.length === 0 ? (
               <p className="text-xs text-[#94A3B8]">No teams yet. Create your first club above.</p>
             ) : (
-              <ul className="space-y-2 max-h-80 overflow-y-auto pr-1">
+              <ul className="space-y-2 lg:max-h-80 lg:overflow-y-auto lg:pr-1 min-w-0">
                 {teams.map((tm) => {
                   const selected = selectedTeam?.id === tm.id;
                   const owned = canUserManageTeam(tm, effectiveUserId, isPlatformAdmin);
                   return (
-                    <li key={tm.id}>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSelectedTeamId(tm.id);
-                          resetPlayerForm();
-                        }}
-                        className={`w-full text-left rounded-xl p-3 border flex items-center justify-between gap-3 transition-colors min-h-[56px] ${
+                    <li key={tm.id} className="min-w-0">
+                      <div
+                        className={`w-full min-w-0 overflow-hidden rounded-xl border flex items-center justify-between gap-2 transition-colors min-h-[56px] ${
                           selected
                             ? 'bg-[#172542] border-[#22C55E]'
                             : 'bg-[#0B1324] border-white/10 hover:border-white/25'
                         }`}
                       >
-                        <div className="flex items-center gap-3 min-w-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedTeamId(tm.id);
+                            resetPlayerForm();
+                          }}
+                          className="flex items-center gap-3 min-w-0 flex-1 text-left p-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#22C55E] rounded-xl"
+                        >
                           <TeamAvatar team={tm} />
-                          <div className="min-w-0">
+                          <div className="min-w-0 flex-1">
                             <p className="text-sm font-semibold text-white truncate">{tm.name}</p>
                             <p className="text-[11px] text-[#94A3B8] truncate">
                               {tm.city || 'Community'} ·{' '}
@@ -677,14 +685,12 @@ export const TeamManagerPanel: React.FC<TeamManagerPanelProps> = ({
                               {owned ? ' · Editable' : ' · Read-only'}
                             </p>
                           </div>
-                        </div>
+                        </button>
                         {owned && (
-                          <span
-                            role="button"
-                            tabIndex={0}
+                          <button
+                            type="button"
                             aria-label={`Edit ${tm.name}`}
-                            onClick={(ev) => {
-                              ev.stopPropagation();
+                            onClick={() => {
                               setEditingTeamId(tm.id);
                               setTeamName(tm.name);
                               setTeamShort(tm.short_name);
@@ -693,25 +699,12 @@ export const TeamManagerPanel: React.FC<TeamManagerPanelProps> = ({
                               setTeamColor(tm.primary_color || '#15803D');
                               setTeamDesc(tm.description ?? '');
                             }}
-                            onKeyDown={(ev) => {
-                              if (ev.key === 'Enter' || ev.key === ' ') {
-                                ev.preventDefault();
-                                ev.stopPropagation();
-                                setEditingTeamId(tm.id);
-                                setTeamName(tm.name);
-                                setTeamShort(tm.short_name);
-                                setTeamCity(tm.city);
-                                setTeamLogoUrl(tm.logo_url ?? '');
-                                setTeamColor(tm.primary_color || '#15803D');
-                                setTeamDesc(tm.description ?? '');
-                              }
-                            }}
-                            className="p-2 rounded-lg hover:bg-white/10 text-[#94A3B8] hover:text-white"
+                            className="shrink-0 mr-2 min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg hover:bg-white/10 text-[#94A3B8] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#22C55E]"
                           >
                             <Edit3 className="w-4 h-4" aria-hidden="true" />
-                          </span>
+                          </button>
                         )}
-                      </button>
+                      </div>
                     </li>
                   );
                 })}
@@ -720,25 +713,25 @@ export const TeamManagerPanel: React.FC<TeamManagerPanelProps> = ({
           </Card>
         </div>
 
-        {/* Right: Selected Team Roster & Standalone Player Form */}
-        <div className="lg:col-span-7 space-y-5">
+        {/* Right (Desktop) / Below (Mobile & Tablet): Selected Team Roster & Standalone Player Form */}
+        <div className="w-full min-w-0 lg:col-span-7 space-y-5">
           {!selectedTeam ? (
-            <Card>
+            <Card className="w-full min-w-0">
               <p className="text-sm text-[#94A3B8]">
-                Create or select a team on the left to add players and manage squad roles.
+                Create or select a team above to add players and manage squad roles.
               </p>
             </Card>
           ) : (
             <>
-              <Card className="space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex items-center gap-3 min-w-0">
+              <Card className="w-full min-w-0 space-y-4 scroll-mt-20">
+                <div className="flex flex-wrap items-center justify-between gap-3 min-w-0">
+                  <div className="flex items-center gap-3 min-w-0 flex-1">
                     <TeamAvatar team={selectedTeam} />
-                    <div className="min-w-0">
+                    <div className="min-w-0 flex-1">
                       <h3 className="text-base sm:text-lg font-bold text-white truncate">
                         {selectedTeam.name}
                       </h3>
-                      <p className="text-xs text-[#94A3B8]">
+                      <p className="text-xs text-[#94A3B8] break-words">
                         {selectedTeam.short_name} · {selectedTeam.city || 'Community Club'} ·{' '}
                         <span className="font-mono tabular-nums">
                           {selectedTeam.players.length} active
@@ -751,12 +744,12 @@ export const TeamManagerPanel: React.FC<TeamManagerPanelProps> = ({
                 {canManageSelectedTeam ? (
                   <form
                     onSubmit={handleSavePlayer}
-                    className="pt-3 border-t border-white/10 space-y-3"
+                    className="pt-3 border-t border-white/10 space-y-3 min-w-0"
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <p className="text-xs font-semibold text-[#4ADE80] flex items-center gap-1.5">
-                        <UserPlus className="w-4 h-4" aria-hidden="true" />
-                        <span>
+                    <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+                      <p className="text-xs font-semibold text-[#4ADE80] flex items-center gap-1.5 min-w-0">
+                        <UserPlus className="w-4 h-4 shrink-0" aria-hidden="true" />
+                        <span className="break-words">
                           {editingPlayerId ? 'Edit Standalone Player' : t.addStandalonePlayer}
                         </span>
                       </p>
@@ -764,17 +757,17 @@ export const TeamManagerPanel: React.FC<TeamManagerPanelProps> = ({
                         <button
                           type="button"
                           onClick={resetPlayerForm}
-                          className="text-xs text-[#94A3B8] hover:text-white underline"
+                          className="text-xs text-[#94A3B8] hover:text-white underline shrink-0"
                         >
                           Cancel Edit
                         </button>
                       )}
                     </div>
 
-                    <p className="text-[11px] text-[#94A3B8]">{t.noAccountRequiredNote}</p>
+                    <p className="text-[11px] text-[#94A3B8] break-words">{t.noAccountRequiredNote}</p>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-                      <div className="sm:col-span-2">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 min-w-0">
+                      <div className="sm:col-span-2 min-w-0">
                         <Input
                           id="pl-name"
                           label="Player Name *"
@@ -788,13 +781,14 @@ export const TeamManagerPanel: React.FC<TeamManagerPanelProps> = ({
                         id="pl-jersey"
                         label="Jersey #"
                         type="number"
+                        inputMode="numeric"
                         min={0}
                         max={999}
                         value={playerJersey}
                         onChange={(e) => setPlayerJersey(e.target.value)}
                         placeholder="45"
                       />
-                      <div>
+                      <div className="min-w-0">
                         <label htmlFor="pl-role" className="block text-xs text-[#94A3B8] mb-1">
                           Role
                         </label>
@@ -802,7 +796,7 @@ export const TeamManagerPanel: React.FC<TeamManagerPanelProps> = ({
                           id="pl-role"
                           value={playerRole}
                           onChange={(e) => setPlayerRole(e.target.value as PlayingRole)}
-                          className="w-full min-h-[44px] rounded-xl bg-[#0B1324] border border-white/15 px-3 text-xs text-white"
+                          className="w-full min-w-0 max-w-full min-h-[44px] rounded-xl bg-[#0B1324] border border-white/15 px-3 text-base sm:text-xs text-white"
                         >
                           <option value="batter">Batter</option>
                           <option value="bowler">Bowler</option>
@@ -812,8 +806,8 @@ export const TeamManagerPanel: React.FC<TeamManagerPanelProps> = ({
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                      <div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 min-w-0">
+                      <div className="min-w-0">
                         <label htmlFor="pl-bat" className="block text-xs text-[#94A3B8] mb-1">
                           Batting Style
                         </label>
@@ -821,7 +815,7 @@ export const TeamManagerPanel: React.FC<TeamManagerPanelProps> = ({
                           id="pl-bat"
                           value={playerBatStyle}
                           onChange={(e) => setPlayerBatStyle(e.target.value)}
-                          className="w-full min-h-[44px] rounded-xl bg-[#0B1324] border border-white/15 px-3 text-xs text-white"
+                          className="w-full min-w-0 max-w-full min-h-[44px] rounded-xl bg-[#0B1324] border border-white/15 px-3 text-base sm:text-xs text-white"
                         >
                           {BATTING_STYLES.map((st) => (
                             <option key={st} value={st}>
@@ -830,7 +824,7 @@ export const TeamManagerPanel: React.FC<TeamManagerPanelProps> = ({
                           ))}
                         </select>
                       </div>
-                      <div>
+                      <div className="min-w-0">
                         <label htmlFor="pl-bowl" className="block text-xs text-[#94A3B8] mb-1">
                           Bowling Style
                         </label>
@@ -838,7 +832,7 @@ export const TeamManagerPanel: React.FC<TeamManagerPanelProps> = ({
                           id="pl-bowl"
                           value={playerBowlStyle}
                           onChange={(e) => setPlayerBowlStyle(e.target.value)}
-                          className="w-full min-h-[44px] rounded-xl bg-[#0B1324] border border-white/15 px-3 text-xs text-white"
+                          className="w-full min-w-0 max-w-full min-h-[44px] rounded-xl bg-[#0B1324] border border-white/15 px-3 text-base sm:text-xs text-white"
                         >
                           <option value="">None / Part-time</option>
                           {BOWLING_STYLES.map((st) => (
@@ -848,20 +842,23 @@ export const TeamManagerPanel: React.FC<TeamManagerPanelProps> = ({
                           ))}
                         </select>
                       </div>
-                      <Input
-                        id="pl-photo"
-                        label="Photo URL (Optional)"
-                        type="url"
-                        value={playerPhotoUrl}
-                        onChange={(e) => setPlayerPhotoUrl(e.target.value)}
-                        placeholder="https://..."
-                      />
+                      <div className="sm:col-span-2 lg:col-span-1 min-w-0">
+                        <Input
+                          id="pl-photo"
+                          label="Photo URL (Optional)"
+                          type="url"
+                          value={playerPhotoUrl}
+                          onChange={(e) => setPlayerPhotoUrl(e.target.value)}
+                          placeholder="https://..."
+                        />
+                      </div>
                     </div>
 
                     <Button
                       type="submit"
                       variant="primary"
                       size="md"
+                      className="w-full sm:w-auto"
                       disabled={savingPlayer || !playerName.trim()}
                     >
                       {savingPlayer
@@ -879,8 +876,8 @@ export const TeamManagerPanel: React.FC<TeamManagerPanelProps> = ({
               </Card>
 
               {/* Roster Cards */}
-              <Card className="space-y-3">
-                <div className="flex items-center justify-between gap-2">
+              <Card className="w-full min-w-0 space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1 sm:gap-2 min-w-0">
                   <h3 className="text-sm font-semibold text-white">
                     Squad Roster ({selectedTeam.players.length})
                   </h3>
@@ -894,7 +891,7 @@ export const TeamManagerPanel: React.FC<TeamManagerPanelProps> = ({
                     No players in this team yet. Add players directly above to nominate Playing XI and Impact Candidates.
                   </p>
                 ) : (
-                  <ul className="divide-y divide-white/10">
+                  <ul className="divide-y divide-white/10 min-w-0">
                     {selectedTeam.players.map((pl) => {
                       const canEdit = canUserManagePlayer(
                         pl,
@@ -909,12 +906,12 @@ export const TeamManagerPanel: React.FC<TeamManagerPanelProps> = ({
                       return (
                         <li
                           key={pl.id}
-                          className="py-3 first:pt-0 last:pb-0 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                          className="py-3 first:pt-0 last:pb-0 flex flex-col md:flex-row md:items-center justify-between gap-3 min-w-0"
                         >
-                          <div className="flex items-center gap-3 min-w-0">
+                          <div className="flex items-center gap-3 min-w-0 flex-1">
                             <PlayerAvatar player={pl} />
-                            <div className="min-w-0">
-                              <p className="text-sm font-semibold text-white truncate">
+                            <div className="min-w-0 flex-1">
+                              <p className="text-sm font-semibold text-white break-words sm:truncate">
                                 {pl.full_name}
                                 {pl.jersey_number !== null ? (
                                   <span className="ml-2 font-mono text-xs text-[#22C55E]">
@@ -922,7 +919,7 @@ export const TeamManagerPanel: React.FC<TeamManagerPanelProps> = ({
                                   </span>
                                 ) : null}
                               </p>
-                              <p className="text-[11px] text-[#94A3B8] truncate">
+                              <p className="text-[11px] text-[#94A3B8] break-words sm:truncate">
                                 {roleText}
                                 {pl.batting_style ? ` · ${pl.batting_style}` : ''}
                                 {pl.bowling_style ? ` · ${pl.bowling_style}` : ''}
@@ -931,7 +928,7 @@ export const TeamManagerPanel: React.FC<TeamManagerPanelProps> = ({
                           </div>
 
                           {canEdit && (
-                            <div className="flex flex-wrap items-center gap-2 shrink-0">
+                            <div className="flex flex-wrap items-center gap-2 w-full md:w-auto md:shrink-0 min-w-0">
                               <Button
                                 type="button"
                                 size="sm"
@@ -953,7 +950,7 @@ export const TeamManagerPanel: React.FC<TeamManagerPanelProps> = ({
                               </Button>
 
                               {ownedTransferTargets.length > 0 && (
-                                <div className="flex items-center gap-1">
+                                <div className="flex items-center gap-1 min-w-0 max-w-full">
                                   <select
                                     aria-label={`Transfer destination for ${pl.full_name}`}
                                     value={transferTarget}
@@ -963,7 +960,7 @@ export const TeamManagerPanel: React.FC<TeamManagerPanelProps> = ({
                                         [pl.id]: e.target.value,
                                       }))
                                     }
-                                    className="min-h-[36px] rounded-lg bg-[#0B1324] border border-white/15 px-2 text-[11px] text-white"
+                                    className="min-w-0 max-w-[9rem] min-h-[40px] rounded-lg bg-[#0B1324] border border-white/15 px-2 text-base sm:text-[11px] text-white"
                                   >
                                     {ownedTransferTargets.map((dest) => (
                                       <option key={dest.id} value={dest.id}>

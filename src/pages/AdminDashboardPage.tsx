@@ -541,9 +541,9 @@ export const AdminDashboardPage: React.FC = () => {
   };
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div>
+    <div className="w-full min-w-0 max-w-full space-y-6">
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 min-w-0">
+        <div className="min-w-0">
           <h1 className="font-display text-3xl sm:text-4xl font-bold text-white">
             {t.adminDashboardTitle}
           </h1>
@@ -555,7 +555,7 @@ export const AdminDashboardPage: React.FC = () => {
         <div
           role="tablist"
           aria-label="Match Hub workspace views"
-          className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-[#111C33] border border-white/10 self-start"
+          className="flex flex-wrap items-center gap-1 p-1 rounded-xl bg-[#111C33] border border-white/10 w-full lg:w-auto max-w-full min-w-0"
         >
           {(
             [
